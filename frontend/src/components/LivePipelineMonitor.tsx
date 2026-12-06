@@ -268,8 +268,8 @@ export default function LivePipelineMonitor({
             </div>
           </div>
 
-          <div className="px-5 py-5 bg-[#FFFFFF]">
-            <div className="flex flex-col md:flex-row items-center justify-between gap-4 md:gap-1">
+          <div className="px-4 sm:px-5 py-5 bg-[#FFFFFF]">
+            <div className="grid grid-cols-2 md:flex md:flex-row items-center justify-between gap-4 md:gap-1">
               <StageNode
                 title="Client"
                 subtitle={error ? 'Request failed' : `${resultCount} docs`}

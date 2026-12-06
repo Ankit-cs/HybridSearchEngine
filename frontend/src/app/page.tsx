@@ -133,7 +133,7 @@ export default function LandingPage() {
         className="sticky top-0 z-30 border-b border-[var(--border-ink)]/10 backdrop-blur-md"
         style={{ backgroundColor: 'var(--bg-sidebar)' }}
       >
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <Link href="/" className="flex items-center gap-2.5">
             <div
               className="w-8 h-8 rounded-lg border border-[var(--border-ink)]/25 flex items-center justify-center font-extrabold text-sm shadow-xs"
@@ -161,11 +161,11 @@ export default function LandingPage() {
             </a>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <ThemeSwitcher />
             <Link
               href="/app"
-              className="px-4 py-2 rounded-full text-xs font-semibold bg-[var(--accent-primary)] text-[var(--accent-primary-text)] border border-[var(--border-ink)]/25 hover:opacity-90 transition-opacity whitespace-nowrap shadow-xs"
+              className="px-3 sm:px-4 py-2 rounded-full text-[11px] sm:text-xs font-semibold bg-[var(--accent-primary)] text-[var(--accent-primary-text)] border border-[var(--border-ink)]/25 hover:opacity-90 transition-opacity whitespace-nowrap shadow-xs"
             >
               Launch App →
             </Link>
@@ -276,7 +276,7 @@ export default function LandingPage() {
             </div>
 
             <div className="md:col-span-9 p-5 sm:p-6 space-y-5">
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
                   <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">
                     Search Latency
@@ -538,22 +538,22 @@ export default function LandingPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-4 gap-4 items-end h-40 pt-4 border-b border-[var(--border-subtle)]">
+            <div className="grid grid-cols-4 gap-2 sm:gap-4 items-end h-36 sm:h-40 pt-4 border-b border-[var(--border-subtle)]">
               {RAGAS_BARS.map((group) => (
                 <div key={group.label} className="flex flex-col items-center h-full justify-end">
-                  <div className="flex items-end gap-1.5 h-full w-full justify-center pb-2">
+                  <div className="flex items-end gap-1 sm:gap-1.5 h-full w-full justify-center pb-2">
                     <div
-                      className="w-3 rounded-t-sm"
+                      className="w-2.5 sm:w-3 rounded-t-sm"
                       style={{ height: `${group.hybrid}%`, backgroundColor: 'var(--accent-secondary)' }}
                       title={`Hybrid: ${group.hybrid}%`}
                     />
                     <div
-                      className="w-3 rounded-t-sm"
+                      className="w-2.5 sm:w-3 rounded-t-sm"
                       style={{ height: `${group.vector}%`, backgroundColor: 'var(--accent-primary)' }}
                       title={`Vector: ${group.vector}%`}
                     />
                     <div
-                      className="w-3 rounded-t-sm"
+                      className="w-2.5 sm:w-3 rounded-t-sm"
                       style={{ height: `${group.bm25}%`, backgroundColor: 'var(--accent-tertiary)' }}
                       title={`BM25: ${group.bm25}%`}
                     />
@@ -561,7 +561,7 @@ export default function LandingPage() {
                 </div>
               ))}
             </div>
-            <div className="grid grid-cols-4 gap-4 pt-2 text-center font-mono-tech text-[10px] text-[var(--ink-muted)]">
+            <div className="grid grid-cols-4 gap-2 sm:gap-4 pt-2 text-center font-mono-tech text-[9px] sm:text-[10px] leading-tight text-[var(--ink-muted)]">
               {RAGAS_BARS.map((g) => (
                 <span key={g.label}>{g.label}</span>
               ))}

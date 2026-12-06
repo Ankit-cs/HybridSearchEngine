@@ -360,7 +360,7 @@ export default function HomePage() {
         <div>
           <Link
             href="/"
-            className="px-2 py-2 mb-6 border-b border-[var(--border-ink)]/15 pb-4 flex items-center gap-3 hover:opacity-85 transition-opacity"
+            className="px-2 py-1.5 mb-3 lg:mb-6 lg:border-b border-[var(--border-ink)]/15 lg:pb-4 flex items-center gap-3 hover:opacity-85 transition-opacity"
             title="Back to Docudex Landing Page"
           >
             <div
@@ -382,13 +382,13 @@ export default function HomePage() {
             </div>
           </Link>
 
-          <nav className="space-y-2 mb-6">
+          <nav className="flex lg:flex-col overflow-x-auto lg:overflow-visible gap-2 lg:gap-0 lg:space-y-2 pb-1 lg:pb-0 mb-1 lg:mb-6">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveModule(item.id)}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer border ${
+                className={`shrink-0 lg:w-full flex items-center justify-between gap-2 px-3 py-2 lg:py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer border ${
                   activeModule === item.id
                     ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-text)] border-[var(--border-ink)] shadow-[1.5px_2px_0_var(--border-ink)]'
                     : 'bg-white/80 text-[var(--ink-primary)] border-[var(--border-subtle)] hover:border-[var(--border-ink)] hover:bg-white'
@@ -634,7 +634,7 @@ export default function HomePage() {
                       </p>
 
                       {r.components && (
-                        <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] grid grid-cols-3 gap-4">
+                        <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
                           <div>
                             <div className="flex justify-between text-[11px] mb-1">
                               <span className="font-semibold text-[var(--ink-primary)]">BM25</span>
