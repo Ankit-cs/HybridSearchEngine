@@ -1,0 +1,178 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="blush"] {
+  --bg-canvas: #fbf8f6;
+  --bg-sidebar: rgba(250, 246, 244, 0.92);
+  --bg-glow-1: rgba(217, 167, 173, 0.34);
+  --bg-glow-2: rgba(234, 226, 248, 0.28);
+  --surface-paper: #ffffff;
+  --surface-muted: #f7f3f0;
+  --ink-primary: #18181b;
+  --ink-secondary: #52525b;
+  --ink-muted: #71717a;
+  --border-ink: #27272a;
+  --border-subtle: #ded7d2;
+  --accent-primary: #8c3b4a;
+  --accent-primary-hover: #742d3a;
+  --accent-primary-text: #ffffff;
+  --accent-soft: #f3dce0;
+  --accent-secondary: #5b3e96;
+  --accent-secondary-soft: #eae2f8;
+  --accent-tertiary: #2e6b3e;
+  --accent-tertiary-soft: #dcf0df;
+  --bar-muted: #c98a92;
+  --bar-placeholder: #e9d8d9;
+  --card-shadow: 0 2px 0 rgba(24, 24, 27, 0.05), 0 10px 24px -12px rgba(24, 24, 27, 0.08);
+}
+
+[data-theme="transit"] {
+  --bg-canvas: #fbf9e8;
+  --bg-sidebar: rgba(251, 249, 232, 0.96);
+  --bg-glow-1: rgba(250, 204, 21, 0.16);
+  --bg-glow-2: rgba(11, 70, 200, 0.08);
+  --surface-paper: #ffffff;
+  --surface-muted: #fef9c3;
+  --ink-primary: #18181b;
+  --ink-secondary: #3f3f46;
+  --ink-muted: #52525b;
+  --border-ink: #18181b;
+  --border-subtle: #e4dec0;
+  --accent-primary: #facc15;
+  --accent-primary-hover: #eab308;
+  --accent-primary-text: #18181b;
+  --accent-soft: #fef08a;
+  --accent-secondary: #0b46c8;
+  --accent-secondary-soft: #dbeafe;
+  --accent-tertiary: #ea580c;
+  --accent-tertiary-soft: #ffedd5;
+  --bar-muted: #f59e0b;
+  --bar-placeholder: #efe8c2;
+  --card-shadow: 2px 3px 0 #18181b;
+}
+
+* {
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -10%, var(--bg-glow-1), transparent 70%),
+    radial-gradient(ellipse 60% 40% at 100% 20%, var(--bg-glow-2), transparent 65%);
+  background-attachment: fixed;
+  color: var(--ink-primary);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.35s ease, color 0.25s ease;
+}
+
+.font-serif-editorial {
+  font-family: "Instrument Serif", Georgia, serif;
+}
+
+.font-mono-tech {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.editorial-card {
+  background: var(--surface-paper);
+  border: 1.5px solid var(--border-ink);
+  border-radius: 14px;
+  box-shadow: var(--card-shadow);
+  transition: background-color 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.editorial-input {
+  background: #ffffff;
+  border: 1.5px solid var(--border-ink);
+  color: var(--ink-primary);
+  transition: all 0.2s ease;
+}
+
+.editorial-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.editorial-input::placeholder {
+  color: #a1a1aa;
+}
+
+.editorial-btn-primary {
+  background: var(--accent-primary);
+  color: var(--accent-primary-text);
+  border: 1.5px solid var(--border-ink);
+  box-shadow: 1.5px 2px 0 var(--border-ink);
+  transition: all 0.18s ease;
+}
+
+.editorial-btn-primary:hover:not(:disabled) {
+  background: var(--accent-primary-hover);
+  transform: translate(-1px, -1px);
+  box-shadow: 2.5px 3px 0 var(--border-ink);
+}
+
+.editorial-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.editorial-pill {
+  background: #ffffff;
+  border: 1px solid var(--border-ink);
+  color: var(--ink-primary);
+  transition: all 0.18s ease;
+}
+
+.editorial-pill:hover {
+  background: var(--surface-muted);
+}
+
+/* Theme Hover Dot with Circle Fill */
+.theme-dot-btn {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--border-ink);
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.22s ease;
+}
+
+.theme-dot-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--dot-fill);
+  transform: scale(0.35);
+  opacity: 0.7;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.theme-dot-btn:hover {
+  transform: scale(1.18);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.theme-dot-btn:hover::before,
+.theme-dot-btn[data-active="true"]::before {
+  transform: scale(1);
+  opacity: 1;
+}
+
+.skeleton-box {
+  background: linear-gradient(90deg, #f3eeea 25%, #e8e0da 50%, #f3eeea 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  border-radius: 6px;
+}
+
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
