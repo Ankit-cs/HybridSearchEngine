@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 import time
 from src.utils.snippet import generate_snippet
@@ -12,7 +13,7 @@ router = APIRouter(prefix="/api/v1", tags=["search"])
 
 
 @router.get("/search")
-def search(
+async def search(
     request: Request,
     params: SearchRequest = Depends(),
 ):
@@ -22,16 +23,37 @@ def search(
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
     hub = get_hub()
+    hub.cache_total += 1
+    alpha, routing_reason = hub.predict_alpha(params.q)
+    cached = hub.lookup_cache(params.q, params.k)
+    if cached is not None:
+        hub.cache_hits += 1
+        took_ms = round((time.time() - start) * 1000, 2)
+        return {
+            **cached,
+            "took_ms": took_ms,
+            "cache_hit": True,
+            "cache_hit_rate": round(hub.cache_hits / max(1, hub.cache_total), 2),
+        }
+
     t_ret = time.perf_counter()
-    hub_results = hub.search(params.q, top_k=params.k)
+    hub_results, _ = await asyncio.gather(
+        asyncio.to_thread(hub.search, params.q, params.k),
+        asyncio.to_thread(hub.search_tables, params.q, 2),
+    )
     ret_ms = round((time.perf_counter() - t_ret) * 1000, 2)
+    cache_key = f"{params.q.strip().lower()}::{params.k}"
 
     if hub_results:
         took_ms = round((time.time() - start) * 1000, 2)
-        return {
+        payload = {
             "query": params.q,
             "k": params.k,
             "took_ms": took_ms,
+            "alpha": alpha,
+            "routing_reason": routing_reason,
+            "cache_hit": False,
+            "cache_hit_rate": round(hub.cache_hits / max(1, hub.cache_total), 2),
             "results": hub_results,
             "profile_data": {
                 "initial_retrieval_ms": ret_ms,
@@ -41,6 +63,8 @@ def search(
                 "total_search_ms": took_ms,
             } if params.profile else None,
         }
+        hub.query_cache[cache_key] = payload
+        return payload
 
     engine = getattr(request.app.state, "engine", None)
     if engine is None:
@@ -95,7 +119,7 @@ def search(
 
 
 @router.get("/search/explain")
-def search_explain(
+async def search_explain(
     request: Request,
     params: SearchRequest = Depends(),
 ):
@@ -104,16 +128,36 @@ def search_explain(
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
     hub = get_hub()
+    hub.cache_total += 1
+    alpha, routing_reason = hub.predict_alpha(params.q)
+    cached = hub.lookup_cache(params.q, params.k)
+    if cached is not None:
+        hub.cache_hits += 1
+        return {
+            **cached,
+            "took_ms": round((time.time() - start) * 1000, 2),
+            "cache_hit": True,
+            "cache_hit_rate": round(hub.cache_hits / max(1, hub.cache_total), 2),
+        }
+
     t_ret = time.perf_counter()
-    hub_results = hub.search(params.q, top_k=params.k)
+    hub_results, _ = await asyncio.gather(
+        asyncio.to_thread(hub.search, params.q, params.k),
+        asyncio.to_thread(hub.search_tables, params.q, 2),
+    )
     ret_ms = round((time.perf_counter() - t_ret) * 1000, 2)
+    cache_key = f"{params.q.strip().lower()}::{params.k}"
 
     if hub_results:
         took_ms = round((time.time() - start) * 1000, 2)
-        return {
+        payload = {
             "query": params.q,
             "k": params.k,
             "took_ms": took_ms,
+            "alpha": alpha,
+            "routing_reason": routing_reason,
+            "cache_hit": False,
+            "cache_hit_rate": round(hub.cache_hits / max(1, hub.cache_total), 2),
             "results": hub_results,
             "profile_data": {
                 "initial_retrieval_ms": ret_ms,
@@ -123,6 +167,8 @@ def search_explain(
                 "total_search_ms": took_ms,
             },
         }
+        hub.query_cache[cache_key] = payload
+        return payload
 
     engine = getattr(request.app.state, "engine", None)
     if engine is None:
@@ -146,6 +192,16 @@ def search_explain(
         "took_ms": round((time.time() - start) * 1000, 2),
         "results": results,
     }
+
+@router.post("/search/feedback")
+def submit_feedback(body: dict):
+    doc_id = str(body.get("doc_id", "")).strip()
+    relevant = bool(body.get("relevant", True))
+    if not doc_id:
+        raise HTTPException(status_code=400, detail="doc_id is required")
+    hub = get_hub()
+    return hub.record_feedback(doc_id, relevant)
+
 
 @router.get("/search/context")
 def search_as_context(

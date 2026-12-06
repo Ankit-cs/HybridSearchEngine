@@ -8,10 +8,15 @@ import ThemeSwitcher from '@/components/ThemeSwitcher';
 import type {
   AISummary,
   AgentStageEvent,
+  CitationVerification,
+  ComparisonRow,
+  ContradictionItem,
   EvalMetricsResponse,
+  ExtractedTable,
   KnowledgeDocument,
   KnowledgeStats,
   ProfileData,
+  ResearchGapItem,
   ResearchHistoryItem,
   SearchResult,
 } from '@/types';
@@ -50,21 +55,41 @@ export default function HomePage() {
   const [aiTime, setAiTime] = useState<number | null>(null);
   const [lastQuery, setLastQuery] = useState<string>('');
   const [profileData, setProfileData] = useState<ProfileData | null>(null);
+  const [searchMeta, setSearchMeta] = useState<{
+    alpha?: number;
+    routing_reason?: string;
+    cache_hit?: boolean;
+    cache_hit_rate?: number;
+  } | null>(null);
+  const [feedbackSent, setFeedbackSent] = useState<Record<string, 'up' | 'down'>>({});
   const [highlightedIdx, setHighlightedIdx] = useState<number | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{
+    title: string;
+    page?: number;
+    content: string;
+    method?: string;
+  } | null>(null);
 
   const [agentQuery, setAgentQuery] = useState<string>('');
   const [agentRunning, setAgentRunning] = useState<boolean>(false);
   const [agentStages, setAgentStages] = useState<AgentStageEvent[]>([]);
   const [agentAnswer, setAgentAnswer] = useState<string>('');
   const [agentCitations, setAgentCitations] = useState<AISummary['citations']>([]);
+  const [agentComparison, setAgentComparison] = useState<ComparisonRow[]>([]);
+  const [agentVerification, setAgentVerification] = useState<CitationVerification[]>([]);
+  const [agentContradictions, setAgentContradictions] = useState<ContradictionItem[]>([]);
+  const [agentGaps, setAgentGaps] = useState<ResearchGapItem[]>([]);
+  const [agentTables, setAgentTables] = useState<ExtractedTable[]>([]);
   const [agentTookMs, setAgentTookMs] = useState<number | null>(null);
 
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [docStats, setDocStats] = useState<KnowledgeStats>({
     total_documents: 0,
     total_chunks: 0,
+    total_tables: 0,
     total_bytes: 0,
   });
+  const [docCategory, setDocCategory] = useState<string>('Private Docs');
   const [uploading, setUploading] = useState<boolean>(false);
   const [hubMessage, setHubMessage] = useState<string>('');
 
@@ -82,6 +107,18 @@ export default function HomePage() {
     void fetchDocuments();
     void fetchEval();
   }, []);
+
+  // Speculative prefetching (180ms debounce) so results are pre-warmed in backend cache
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 3 || activeModule !== 'search') return;
+    const timer = setTimeout(() => {
+      void fetch(
+        `${API_BASE_URL}/api/v1/search?q=${encodeURIComponent(trimmed)}&k=${k}&profile=true`
+      ).catch(() => {});
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [query, k, activeModule, API_BASE_URL]);
 
   const recordHistory = (q: string, mode: 'hybrid' | 'agentic', took_ms: number | null) => {
     const entry: ResearchHistoryItem = {
@@ -137,6 +174,8 @@ export default function HomePage() {
     setAiTime(null);
     setLastQuery(trimmed);
     setProfileData(null);
+    setSearchMeta(null);
+    setFeedbackSent({});
     setHighlightedIdx(null);
 
     const fetchSummary = async () => {
@@ -170,6 +209,12 @@ export default function HomePage() {
       const took = typeof data.took_ms === 'number' ? data.took_ms : null;
       setSearchTime(took);
       setProfileData(data.profile_data || null);
+      setSearchMeta({
+        alpha: data.alpha,
+        routing_reason: data.routing_reason,
+        cache_hit: data.cache_hit,
+        cache_hit_rate: data.cache_hit_rate,
+      });
       recordHistory(trimmed, 'hybrid', took);
     } catch (err) {
       console.error('Search error:', err);
@@ -189,6 +234,11 @@ export default function HomePage() {
     setAgentStages([]);
     setAgentAnswer('');
     setAgentCitations([]);
+    setAgentComparison([]);
+    setAgentVerification([]);
+    setAgentContradictions([]);
+    setAgentGaps([]);
+    setAgentTables([]);
     setAgentTookMs(null);
     setError('');
 
@@ -214,6 +264,11 @@ export default function HomePage() {
         } else if (payload.type === 'result') {
           setAgentAnswer(payload.answer || '');
           setAgentCitations(payload.citations || []);
+          setAgentComparison(payload.comparison_matrix || []);
+          setAgentVerification(payload.citation_verification || []);
+          setAgentContradictions(payload.contradictions || []);
+          setAgentGaps(payload.research_gaps || []);
+          setAgentTables(payload.tables || []);
           setAgentTookMs(typeof payload.took_ms === 'number' ? payload.took_ms : null);
           recordHistory(trimmed, 'agentic', payload.took_ms ?? null);
           setAgentRunning(false);
@@ -239,6 +294,7 @@ export default function HomePage() {
     try {
       const formData = new FormData();
       formData.append('file', file);
+      formData.append('category', docCategory);
       const res = await fetch(`${API_BASE_URL}/api/v1/documents/upload`, {
         method: 'POST',
         body: formData,
@@ -248,7 +304,11 @@ export default function HomePage() {
         throw new Error(errData.detail || 'Upload failed');
       }
       const data = await res.json();
-      setHubMessage(`Indexed "${data.document.filename}" (${data.document.total_chunks} chunks).`);
+      if (data.document?.duplicate) {
+        setHubMessage(`"${data.document.filename}" is already indexed (SHA-256 duplicate skipped).`);
+      } else {
+        setHubMessage(`Indexed "${data.document.filename}" (${data.document.total_chunks} chunks).`);
+      }
       await fetchDocuments();
     } catch (err) {
       setHubMessage(err instanceof Error ? err.message : 'Upload failed');
@@ -266,6 +326,20 @@ export default function HomePage() {
       if (res.ok) {
         await fetchDocuments();
       }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleFeedback = async (docId: string | number, relevant: boolean) => {
+    const key = String(docId);
+    setFeedbackSent((prev) => ({ ...prev, [key]: relevant ? 'up' : 'down' }));
+    try {
+      await fetch(`${API_BASE_URL}/api/v1/search/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ doc_id: key, relevant }),
+      });
     } catch {
       // ignore
     }
@@ -548,6 +622,22 @@ export default function HomePage() {
               </div>
             )}
 
+            {searchMeta && !loading && (
+              <div className="mb-4 flex flex-wrap items-center gap-2 text-[11px] font-mono-tech">
+                {searchMeta.alpha !== undefined && (
+                  <span className="px-2.5 py-1 rounded-full bg-[var(--accent-secondary-soft)] text-[var(--accent-secondary)] font-semibold">
+                    Adaptive α = {searchMeta.alpha} · {searchMeta.routing_reason}
+                  </span>
+                )}
+                <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)] border border-[var(--border-subtle)] text-[var(--ink-secondary)]">
+                  {searchMeta.cache_hit ? 'Semantic Cache Hit' : 'Live Index'}
+                  {searchMeta.cache_hit_rate !== undefined
+                    ? ` · Hit Rate ${(searchMeta.cache_hit_rate * 100).toFixed(0)}%`
+                    : ''}
+                </span>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="lg:col-span-2 space-y-5">
                 {(aiLoading || aiSummary) && (
@@ -633,6 +723,98 @@ export default function HomePage() {
                         {r.snippet || 'No snippet available.'}
                       </p>
 
+                      {r.rank_explanation && (
+                        <div className="mt-3 p-2.5 rounded-lg bg-[var(--surface-muted)]/45 border border-[var(--border-subtle)] text-[11px] text-[var(--ink-secondary)] flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            <strong className="text-[var(--ink-primary)]">Why #{r.initial_rank ?? i + 1}:</strong>{' '}
+                            {r.rank_explanation}
+                          </span>
+                          {r.matched_terms && r.matched_terms.length > 0 && (
+                            <span className="flex flex-wrap gap-1">
+                              {r.matched_terms.slice(0, 5).map((term) => (
+                                <span
+                                  key={term}
+                                  className="font-mono-tech text-[10px] px-1.5 py-0.5 rounded bg-white border border-[var(--border-subtle)] text-[var(--accent-secondary)]"
+                                >
+                                  {term}
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {r.tables && r.tables.length > 0 && (
+                        <div className="mt-3 overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
+                          <div className="px-3 py-1.5 bg-[var(--surface-muted)]/50 font-mono-tech text-[10px] font-semibold text-[var(--ink-secondary)]">
+                            Extracted Table · Page {r.tables[0].page}
+                          </div>
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-[var(--surface-muted)]/30 border-b border-[var(--border-subtle)]">
+                              <tr>
+                                {r.tables[0].headers.map((h, hi) => (
+                                  <th key={hi} className="px-2.5 py-1.5 font-semibold text-[var(--ink-primary)]">
+                                    {h}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[var(--border-subtle)]">
+                              {r.tables[0].rows.map((row, ri) => (
+                                <tr key={ri}>
+                                  {row.map((cell, ci) => (
+                                    <td key={ci} className="px-2.5 py-1.5 text-[var(--ink-secondary)]">
+                                      {cell}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewDoc({
+                              title: r.source_name || r.title || 'Document',
+                              page: r.page,
+                              content: r.snippet || 'No content available.',
+                              method: r.retrieval_method,
+                            })
+                          }
+                          className="font-mono-tech text-[11px] font-semibold text-[var(--accent-secondary)] hover:underline cursor-pointer"
+                        >
+                          Preview Passage →
+                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleFeedback(r.doc_id, true)}
+                            className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition-colors ${
+                              feedbackSent[String(r.doc_id)] === 'up'
+                                ? 'bg-[var(--accent-secondary)] text-white border-[var(--accent-secondary)]'
+                                : 'bg-white text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-ink)]'
+                            }`}
+                          >
+                            Relevant
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleFeedback(r.doc_id, false)}
+                            className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition-colors ${
+                              feedbackSent[String(r.doc_id)] === 'down'
+                                ? 'bg-[var(--accent-tertiary)] text-white border-[var(--accent-tertiary)]'
+                                : 'bg-white text-[var(--ink-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-ink)]'
+                            }`}
+                          >
+                            Not Relevant
+                          </button>
+                        </div>
+                      </div>
+
                       {r.components && (
                         <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
                           <div>
@@ -693,6 +875,41 @@ export default function HomePage() {
               </div>
 
               <div className="space-y-5">
+                {previewDoc && (
+                  <div className="editorial-card overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[#FDFCFB] flex items-center justify-between">
+                      <span className="font-mono-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-secondary)]">
+                        Document Preview
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDoc(null)}
+                        className="font-mono-tech text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="p-4 space-y-2.5">
+                      <div className="text-xs font-bold text-[var(--ink-primary)]">
+                        {previewDoc.title}
+                        {previewDoc.page !== undefined && (
+                          <span className="ml-1.5 font-mono-tech font-normal text-[var(--ink-muted)]">
+                            · Page {previewDoc.page}
+                          </span>
+                        )}
+                      </div>
+                      {previewDoc.method && (
+                        <span className="inline-block font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold">
+                          {previewDoc.method}
+                        </span>
+                      )}
+                      <div className="p-3 rounded-xl bg-[var(--surface-muted)]/45 border border-[var(--border-subtle)] text-xs text-[var(--ink-primary)] leading-relaxed max-h-72 overflow-y-auto">
+                        {previewDoc.content}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {aiSummary?.citations && aiSummary.citations.length > 0 && (
                   <div className="editorial-card p-4">
                     <div className="font-mono-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)] mb-3">
@@ -703,7 +920,15 @@ export default function HomePage() {
                         <button
                           key={i}
                           type="button"
-                          onClick={() => setHighlightedIdx(i)}
+                          onClick={() => {
+                            setHighlightedIdx(i);
+                            setPreviewDoc({
+                              title: c.source,
+                              page: c.page,
+                              content: c.text || 'No passage preview available.',
+                              method: c.retrieval_method,
+                            });
+                          }}
                           className="w-full text-left p-3 rounded-xl bg-[var(--surface-muted)]/60 hover:bg-[var(--accent-soft)]/50 border border-[var(--border-subtle)] transition-colors cursor-pointer"
                         >
                           <div className="text-xs font-semibold text-[var(--ink-primary)] mb-1">
@@ -814,30 +1039,143 @@ export default function HomePage() {
             )}
 
             {agentAnswer && (
-              <div className="editorial-card p-5">
-                <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-secondary)] mb-2">
-                  Grounded Local Report
-                </div>
-                <p className="text-sm text-[var(--ink-primary)] leading-relaxed mb-4">{agentAnswer}</p>
-                {agentCitations && agentCitations.length > 0 && (
-                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
-                    <div className="text-[10px] font-mono-tech uppercase text-[var(--ink-secondary)]">
-                      Evidence Explorer Citations
+              <div className="space-y-5">
+                <div className="editorial-card p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-secondary)]">
+                      Grounded Local Report
                     </div>
-                    {agentCitations.map((c, idx) => (
-                      <div key={idx} className="p-3 rounded-xl bg-[var(--surface-muted)]/50 border border-[var(--border-subtle)] text-xs">
-                        <div className="font-semibold text-[var(--ink-primary)]">
-                          <span className="font-mono-tech text-[var(--accent-secondary)] mr-1.5">[{c.id}]</span>
-                          {c.source} {c.page ? `— Page ${c.page}` : ''}
-                          {c.retrieval_method && (
-                            <span className="ml-2 font-mono-tech text-[10px] text-[var(--accent-tertiary)]">
-                              ({c.retrieval_method}, rank #{c.initial_rank})
-                            </span>
-                          )}
-                        </div>
-                        {c.text && <p className="text-[11px] text-[var(--ink-secondary)] mt-1">{c.text}</p>}
+                    {agentVerification.length > 0 && (
+                      <span className="font-mono-tech text-[10px] px-2.5 py-0.5 rounded-full bg-[var(--accent-tertiary-soft)] text-[var(--accent-tertiary)] font-semibold">
+                        {agentVerification.filter((v) => v.verified).length}/{agentVerification.length} Citations Verified
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm text-[var(--ink-primary)] leading-relaxed mb-4">{agentAnswer}</p>
+
+                  {agentContradictions.length > 0 && (
+                    <div className="mb-4 p-3.5 rounded-xl bg-[var(--accent-tertiary-soft)] border border-[var(--accent-tertiary)]/40 text-xs space-y-1">
+                      <div className="font-bold text-[var(--accent-tertiary)]">
+                        Contradiction Detection Alert
                       </div>
-                    ))}
+                      {agentContradictions.map((c, ci) => (
+                        <div key={ci} className="text-[var(--ink-primary)]">
+                          <strong>{c.source_a}</strong> vs <strong>{c.source_b}</strong> ({c.topic}): {c.note}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {agentGaps.length > 0 && (
+                    <div className="mb-4 p-3.5 rounded-xl bg-[var(--accent-secondary-soft)] border border-[var(--accent-secondary)]/30 text-xs space-y-1">
+                      <div className="font-bold text-[var(--accent-secondary)]">
+                        Corpus-Derived Research Gaps
+                      </div>
+                      {agentGaps.map((g, gi) => (
+                        <div key={gi} className="text-[var(--ink-primary)]">
+                          <strong>{g.source}:</strong> {g.gap}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {agentCitations && agentCitations.length > 0 && (
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+                      <div className="text-[10px] font-mono-tech uppercase text-[var(--ink-secondary)]">
+                        Evidence Explorer Citations
+                      </div>
+                      {agentCitations.map((c, idx) => {
+                        const ver = agentVerification.find((v) => String(v.id) === String(c.id));
+                        return (
+                          <div key={idx} className="p-3 rounded-xl bg-[var(--surface-muted)]/50 border border-[var(--border-subtle)] text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[var(--ink-primary)]">
+                              <span>
+                                <span className="font-mono-tech text-[var(--accent-secondary)] mr-1.5">[{c.id}]</span>
+                                {c.source} {c.page ? `— Page ${c.page}` : ''}
+                              </span>
+                              <div className="flex items-center gap-1.5 font-mono-tech text-[10px]">
+                                {c.retrieval_method && (
+                                  <span className="text-[var(--accent-tertiary)]">
+                                    {c.retrieval_method} #{c.initial_rank}
+                                  </span>
+                                )}
+                                {ver && (
+                                  <span className="px-2 py-0.5 rounded-full bg-white border border-[var(--border-subtle)] text-[var(--accent-secondary)]">
+                                    {ver.verified ? 'Verified' : 'Unverified'} · {(ver.grounding_score * 100).toFixed(0)}%
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {c.text && <p className="text-[11px] text-[var(--ink-secondary)] mt-1">{c.text}</p>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {agentComparison.length > 0 && (
+                  <div className="editorial-card overflow-hidden">
+                    <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[#FDFCFB] font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                      Multi-Document Comparison Matrix
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[var(--surface-muted)]/40 border-b border-[var(--border-subtle)]">
+                          <tr>
+                            <th className="px-4 py-2.5 font-semibold">Source</th>
+                            <th className="px-4 py-2.5 font-semibold">Page</th>
+                            <th className="px-4 py-2.5 font-semibold">Method</th>
+                            <th className="px-4 py-2.5 font-semibold">Key Finding</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-subtle)]">
+                          {agentComparison.map((row, ri) => (
+                            <tr key={ri}>
+                              <td className="px-4 py-2.5 font-semibold text-[var(--ink-primary)]">{row.source}</td>
+                              <td className="px-4 py-2.5 font-mono-tech">p.{row.page}</td>
+                              <td className="px-4 py-2.5 font-mono-tech text-[var(--accent-secondary)]">{row.retrieval_method}</td>
+                              <td className="px-4 py-2.5 text-[var(--ink-secondary)]">{row.key_finding}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {agentTables.length > 0 && (
+                  <div className="editorial-card overflow-hidden">
+                    <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[#FDFCFB] font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                      Table-Aware Intelligence ({agentTables.length} Matched Table{agentTables.length > 1 ? 's' : ''})
+                    </div>
+                    <div className="p-4 space-y-4">
+                      {agentTables.map((tbl) => (
+                        <div key={tbl.table_id} className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
+                          <div className="px-3 py-1.5 bg-[var(--surface-muted)]/50 font-mono-tech text-[10px] font-semibold text-[var(--ink-secondary)]">
+                            {tbl.source_name} · Page {tbl.page}
+                          </div>
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-[var(--surface-muted)]/30 border-b border-[var(--border-subtle)]">
+                              <tr>
+                                {tbl.headers.map((h, hi) => (
+                                  <th key={hi} className="px-3 py-2 font-semibold">{h}</th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[var(--border-subtle)]">
+                              {tbl.rows.map((row, ri) => (
+                                <tr key={ri}>
+                                  {row.map((cell, ci) => (
+                                    <td key={ci} className="px-3 py-2 text-[var(--ink-secondary)]">{cell}</td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -857,15 +1195,30 @@ export default function HomePage() {
                   Supports PDF, DOCX, TXT, Markdown, and HTML. Indexed locally with zero external APIs.
                 </p>
               </div>
-              <label className="editorial-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer">
-                {uploading ? 'Indexing...' : 'Upload Private Document'}
-                <input
-                  type="file"
-                  accept=".pdf,.docx,.txt,.md,.markdown,.html,.htm"
-                  onChange={(e) => void handleUploadFile(e)}
-                  className="hidden"
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <select
+                  value={docCategory}
+                  onChange={(e) => setDocCategory(e.target.value)}
+                  className="editorial-input px-3 py-2 rounded-xl text-xs font-semibold"
+                  title="Document Category"
+                >
+                  <option value="Private Docs">Private Docs</option>
+                  <option value="Information Retrieval">Information Retrieval</option>
+                  <option value="RAG & Agents">RAG &amp; Agents</option>
+                  <option value="Knowledge Graphs">Knowledge Graphs</option>
+                  <option value="Document Intelligence">Document Intelligence</option>
+                  <option value="Evaluation">Evaluation</option>
+                </select>
+                <label className="editorial-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer">
+                  {uploading ? 'Indexing...' : 'Upload Private Document'}
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.txt,.md,.markdown,.html,.htm"
+                    onChange={(e) => void handleUploadFile(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
 
             {hubMessage && (
@@ -888,11 +1241,31 @@ export default function HomePage() {
                     className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
                   >
                     <div>
-                      <div className="font-semibold text-[#18181B]">{doc.filename}</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[#18181B]">{doc.filename}</span>
+                        {doc.category && (
+                          <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold">
+                            {doc.category}
+                          </span>
+                        )}
+                      </div>
                       <div className="font-mono-tech text-[11px] text-[#71717A] mt-0.5">
-                        {doc.file_type.toUpperCase()} · {doc.total_chunks} chunks ·{' '}
+                        {doc.file_type.toUpperCase()} · {doc.total_chunks} chunks
+                        {doc.total_tables ? ` · ${doc.total_tables} tables` : ''} ·{' '}
                         {(doc.size_bytes / 1024).toFixed(1)} KB
                       </div>
+                      {doc.keywords && doc.keywords.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {doc.keywords.map((kw) => (
+                            <span
+                              key={kw}
+                              className="font-mono-tech text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
+                            >
+                              #{kw}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="px-2.5 py-0.5 rounded-full bg-[var(--accent-secondary-soft)] text-[var(--accent-secondary)] font-mono-tech text-[10px] font-semibold">
@@ -959,33 +1332,60 @@ export default function HomePage() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {Object.entries(evalData.metrics.retrieval).map(([name, m]) => (
-                    <div key={name} className="editorial-card p-4">
-                      <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-secondary)] mb-3">
-                        {name.replace('_', ' ')}
-                      </div>
-                      <div className="space-y-2 text-xs font-mono-tech">
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">MRR@10</span>
-                          <strong className="text-[var(--ink-primary)]">{m.mrr_at_10}</strong>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">NDCG@10</span>
-                          <strong className="text-[var(--ink-primary)]">{m.ndcg_at_10}</strong>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">Recall@10</span>
-                          <strong className="text-[var(--accent-tertiary)]">{m.recall_at_10}</strong>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">Avg Latency</span>
-                          <span className="text-[var(--accent-secondary)]">{m.avg_latency_ms}ms</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                <div className="editorial-card overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[#FDFCFB] font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                    5-Way Retrieval Ablation Study
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs font-mono-tech">
+                      <thead className="bg-[var(--surface-muted)]/40 border-b border-[var(--border-subtle)]">
+                        <tr>
+                          <th className="px-4 py-2.5 font-semibold">Strategy</th>
+                          <th className="px-4 py-2.5 font-semibold">P@10</th>
+                          <th className="px-4 py-2.5 font-semibold">R@10</th>
+                          <th className="px-4 py-2.5 font-semibold">MRR@10</th>
+                          <th className="px-4 py-2.5 font-semibold">NDCG@10</th>
+                          <th className="px-4 py-2.5 font-semibold">Latency</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
+                        {Object.entries(evalData.metrics.retrieval).map(([name, m]) => (
+                          <tr key={name}>
+                            <td className="px-4 py-2.5 font-semibold text-[var(--ink-primary)]">
+                              {m.label || name.replace('_', ' ')}
+                            </td>
+                            <td className="px-4 py-2.5">{m.precision_at_10 ?? '—'}</td>
+                            <td className="px-4 py-2.5 text-[var(--accent-tertiary)] font-semibold">{m.recall_at_10}</td>
+                            <td className="px-4 py-2.5">{m.mrr_at_10}</td>
+                            <td className="px-4 py-2.5 font-bold text-[var(--accent-secondary)]">{m.ndcg_at_10}</td>
+                            <td className="px-4 py-2.5">{m.avg_latency_ms}ms</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
+
+                {evalData.metrics.beir_datasets && (
+                  <div className="editorial-card p-5">
+                    <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)] mb-3">
+                      BEIR Benchmark Datasets (Local Isolation)
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {evalData.metrics.beir_datasets.map((ds) => (
+                        <div key={ds.name} className="p-3.5 rounded-xl bg-[var(--surface-muted)]/40 border border-[var(--border-subtle)]">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-xs font-bold text-[var(--ink-primary)]">{ds.name}</span>
+                            <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-white border border-[var(--border-subtle)]">
+                              {ds.local_ready ? 'Ready' : 'Place in data/benchmark_datasets'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[var(--ink-secondary)]">{ds.task}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="editorial-card p-5">
                   <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[#52525B] mb-3">

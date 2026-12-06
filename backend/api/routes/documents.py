@@ -1,4 +1,4 @@
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from src.storage.knowledge_hub import KnowledgeHubStore
 
 router = APIRouter(prefix="/api/v1/documents", tags=["knowledge-hub"])
@@ -23,7 +23,10 @@ def list_documents():
 
 
 @router.post("/upload")
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(
+    file: UploadFile = File(...),
+    category: str = Form("Private Docs"),
+):
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename")
 
@@ -39,7 +42,7 @@ async def upload_document(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
     hub = get_hub()
-    doc_meta = hub.ingest_file(file.filename, content)
+    doc_meta = hub.ingest_file(file.filename, content, category=category)
     return {
         "document": doc_meta,
         "stats": hub.get_stats(),

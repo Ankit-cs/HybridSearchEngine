@@ -1,8 +1,11 @@
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI, Request
 from contextlib import asynccontextmanager
+from dotenv import load_dotenv
 import os
 import time
+
+load_dotenv()
 
 from api.routes.search import router as search_router
 from api.routes.agentic import router as agentic_router
@@ -14,8 +17,10 @@ from api.routes.eval import router as eval_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Purely private, offline Knowledge Hub mode: no external downloads or Wikipedia index
+    # Purely private, offline Knowledge Hub mode: pre-warm FAISS in background
+    from api.routes.documents import get_hub
     app.state.engine = None
+    get_hub().warm_faiss_async()
     yield
     print("Shutting down Docudex Private Offline API")
 

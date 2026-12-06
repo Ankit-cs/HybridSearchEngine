@@ -10,6 +10,8 @@ backend/data/
 backend/logs/
 .env.example
 .env
+backend/.env
+frontend/.env.local
 case.txt
 eval.txt
 .next/

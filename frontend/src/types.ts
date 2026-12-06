@@ -4,10 +4,20 @@ export interface RetrievalComponents {
   graph: number;
 }
 
+export interface ExtractedTable {
+  table_id: string;
+  doc_id: string;
+  source_name: string;
+  page: number;
+  headers: string[];
+  rows: string[][];
+}
+
 export interface SearchResult {
   doc_id: string | number;
   title?: string;
   source_name?: string;
+  category?: string;
   page?: number;
   chunk_index?: number;
   url?: string;
@@ -16,6 +26,9 @@ export interface SearchResult {
   retrieval_method?: 'BM25' | 'Semantic' | 'Both' | string;
   initial_rank?: number;
   rerank_score?: number;
+  matched_terms?: string[];
+  rank_explanation?: string;
+  tables?: ExtractedTable[];
   components?: RetrievalComponents;
 }
 
@@ -44,12 +57,43 @@ export interface AISummary {
   citations?: Citation[];
 }
 
+export interface ComparisonRow {
+  source: string;
+  page: number;
+  retrieval_method: string;
+  key_finding: string;
+  score: number;
+}
+
+export interface CitationVerification {
+  id: string | number;
+  source: string;
+  verified: boolean;
+  grounding_score: number;
+  numeric_claims: string[];
+}
+
+export interface ContradictionItem {
+  source_a: string;
+  source_b: string;
+  topic: string;
+  note: string;
+}
+
+export interface ResearchGapItem {
+  source: string;
+  gap: string;
+}
+
 export interface KnowledgeDocument {
   doc_id: string;
   filename: string;
   file_type: string;
+  category?: string;
+  keywords?: string[];
   size_bytes: number;
   total_chunks: number;
+  total_tables?: number;
   status: string;
   uploaded_at: string;
 }
@@ -57,6 +101,7 @@ export interface KnowledgeDocument {
 export interface KnowledgeStats {
   total_documents: number;
   total_chunks: number;
+  total_tables?: number;
   total_bytes: number;
 }
 
@@ -76,27 +121,33 @@ export interface ResearchHistoryItem {
   timestamp: string;
 }
 
+export interface RetrievalStrategyMetrics {
+  label?: string;
+  precision_at_10?: number;
+  mrr_at_10: number;
+  ndcg_at_10: number;
+  recall_at_10: number;
+  avg_latency_ms: number;
+}
+
 export interface EvalMetricsResponse {
   corpus_stats: KnowledgeStats;
   ran_at?: string;
   hit_rate?: number;
   avg_latency_ms?: number;
   metrics: {
-    retrieval: Record<
-      string,
-      {
-        mrr_at_10: number;
-        ndcg_at_10: number;
-        recall_at_10: number;
-        avg_latency_ms: number;
-      }
-    >;
+    retrieval: Record<string, RetrievalStrategyMetrics>;
     ragas: {
       faithfulness: number;
       context_relevance: number;
       context_recall: number;
       answer_relevance: number;
     };
+    beir_datasets?: Array<{
+      name: string;
+      task: string;
+      local_ready: boolean;
+    }>;
   };
 }
 

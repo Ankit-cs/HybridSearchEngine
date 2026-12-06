@@ -413,6 +413,25 @@ def stream_agentic_research(
             "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
         })
 
+        # Multi-Document Comparison Matrix (when comparative)
+        comparison_matrix = []
+        if query_type == "comparative" and top_evidence:
+            for item in top_evidence[:4]:
+                snippet_text = item.get("snippet", "")
+                first_sent = snippet_text.split(".")[0].strip()
+                comparison_matrix.append({
+                    "source": item.get("source_name", item.get("title", "Document")),
+                    "page": item.get("page", 1),
+                    "retrieval_method": item.get("retrieval_method", "Both"),
+                    "key_finding": first_sent[:180] if first_sent else snippet_text[:180],
+                    "score": item.get("rerank_score", item.get("score", 0.0)),
+                })
+
+        # Citation Verification, Contradiction Detection, Research Gaps & Table Matches
+        citation_verification, contradictions = hub.verify_citations_and_contradictions(citations)
+        research_gaps = hub.find_research_gaps(citations)
+        matched_tables = hub.search_tables(q, limit=3)
+
         yield _sse_event({
             "type": "result",
             "query": q,
@@ -420,6 +439,11 @@ def stream_agentic_research(
             "answer": answer,
             "citations": citations,
             "results": top_evidence,
+            "comparison_matrix": comparison_matrix,
+            "citation_verification": citation_verification,
+            "contradictions": contradictions,
+            "research_gaps": research_gaps,
+            "tables": matched_tables,
             "took_ms": round((time.perf_counter() - t_total) * 1000, 2),
         })
 

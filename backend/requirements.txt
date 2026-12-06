@@ -1,38 +1,23 @@
-# Core
-lxml>=4.9.0
+# Core API & File Upload
 fastapi
 uvicorn
 pydantic
-mwparserfromhell
-pandas
-gunicorn
 python-dotenv
+python-multipart
+pypdf
+lxml>=4.9.0
+aiohttp
+pillow
+uuid6
 
-# ML/AI
+# ML / Search / Embeddings
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch
 sentence-transformers
 faiss-cpu
 lightgbm
 numpy
-gigatoken
-tiktoken
-# LLM Integration
-litellm==1.40.0
-groq
-openai
-google-generativeai
-
-# Storage
+pandas
 pyarrow
-boto3
-google-cloud-storage
-
-# Utilities
-dataclasses
-uuid6
-
-aiohttp
-pillow
-pypdf
+tiktoken
 optuna
