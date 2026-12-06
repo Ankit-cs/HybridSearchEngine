@@ -10,6 +10,7 @@ CATALOG_DB_PATH = DATA_DIR / "catalog.db"
 EPISODIC_MEMORY_DIR = DATA_DIR / "episodic_memory"
 WORKING_MEMORY_DIR = DATA_DIR / "working_memory"
 
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
 INDEX_DIR.mkdir(parents=True, exist_ok=True)
 SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)

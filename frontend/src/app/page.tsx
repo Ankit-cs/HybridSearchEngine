@@ -1,365 +1,607 @@
 'use client';
 
-import { useState, useEffect, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
-import dynamic from 'next/dynamic';
-import LivePipelineMonitor from '@/components/LivePipelineMonitor';
+import { useState } from 'react';
+import Link from 'next/link';
 import ThemeSwitcher from '@/components/ThemeSwitcher';
-import type {
-  AISummary,
-  AgentStageEvent,
-  EvalMetricsResponse,
-  KnowledgeDocument,
-  KnowledgeStats,
-  ProfileData,
-  ResearchHistoryItem,
-  SearchResult,
-} from '@/types';
 
-const GraphExplorer = dynamic(() => import('@/components/GraphExplorer'), {
-  ssr: false,
-  loading: () => (
-    <div className="editorial-card flex justify-center items-center h-[580px]">
-      <div className="animate-pulse font-mono-tech text-xs uppercase tracking-widest text-[#52525B]">
-        Initializing Graph Canvas...
-      </div>
-    </div>
-  ),
-});
-
-type ActiveModule = 'search' | 'agentic' | 'knowledge' | 'graph' | 'eval' | 'history';
-
-const SUGGESTED_QUERIES = [
-  'Summarize key findings from the uploaded documents',
-  'What are the compliance or security requirements?',
-  'Compare the methodologies described in our files',
+const PREVIEW_SCENARIOS = [
+  {
+    id: 'hybrid',
+    tab: 'Hybrid Retrieval',
+    query: 'What are the limitations of purely semantic vector retrieval?',
+    corpusLabel: '24 private documents · 418 indexed chunks',
+    finding:
+      'Purely dense vector retrieval struggles with exact identifiers, acronyms, and rare technical terms. Docudex fuses BM25 lexical matching with semantic signals and Evidence Grading for verified, page-grounded answers.',
+    latency: '18.4ms',
+    mrr: '0.842',
+    sources: [
+      { doc: 'Architecture_Spec.pdf', page: 8, method: 'Both', rank: 1 },
+      { doc: 'Retrieval_Benchmark_Notes.md', page: 15, method: 'BM25', rank: 2 },
+    ],
+  },
+  {
+    id: 'compliance',
+    tab: 'Policy & Compliance',
+    query: 'What is the reimbursement policy for international travel?',
+    corpusLabel: '14 HR & Finance policies · 192 indexed chunks',
+    finding:
+      'International travel requires pre-approval from a department lead 14 days prior. Economy airfare and itemized lodging receipts up to policy caps are reimbursed within 10 business days.',
+    latency: '14.2ms',
+    mrr: '0.891',
+    sources: [
+      { doc: 'Employee_Handbook_2026.pdf', page: 22, method: 'Semantic', rank: 1 },
+      { doc: 'Travel_Expense_SOP.docx', page: 4, method: 'Both', rank: 2 },
+    ],
+  },
+  {
+    id: 'engineering',
+    tab: 'Engineering Docs',
+    query: 'Where is JWT validation implemented and how are expired tokens handled?',
+    corpusLabel: '19 API & security manuals · 310 indexed chunks',
+    finding:
+      'JWT signature verification runs in the API gateway middleware before route dispatch. Expired tokens return HTTP 401 with a refresh-token challenge rather than falling back to cached sessions.',
+    latency: '11.9ms',
+    mrr: '0.914',
+    sources: [
+      { doc: 'Auth_Gateway_Design.md', page: 3, method: 'BM25', rank: 1 },
+      { doc: 'Security_Audit_Report.pdf', page: 11, method: 'Both', rank: 2 },
+    ],
+  },
 ];
 
-export default function HomePage() {
-  const [activeModule, setActiveModule] = useState<ActiveModule>('search');
+const PIPELINE_STEPS = [
+  { title: 'Upload Documents', sub: 'PDF, DOCX, TXT, MD' },
+  { title: 'Index & Process', sub: 'Chunk · Embed' },
+  { title: 'Hybrid Retrieval', sub: 'BM25 + Semantic' },
+  { title: 'Agentic Research', sub: 'Analyze · Reason · Verify' },
+  { title: 'Get Trusted Answers', sub: 'With Citations' },
+];
 
-  const [query, setQuery] = useState<string>('');
-  const [k, setK] = useState<number>(10);
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [aiSummary, setAiSummary] = useState<AISummary | null>(null);
-  const [aiLoading, setAiLoading] = useState<boolean>(false);
-  const [explainMode, setExplainMode] = useState<boolean>(true);
-  const [error, setError] = useState<string>('');
-  const [searchTime, setSearchTime] = useState<number | null>(null);
-  const [aiTime, setAiTime] = useState<number | null>(null);
-  const [lastQuery, setLastQuery] = useState<string>('');
-  const [profileData, setProfileData] = useState<ProfileData | null>(null);
-  const [highlightedIdx, setHighlightedIdx] = useState<number | null>(null);
+const RAGAS_BARS = [
+  { label: 'Faithfulness', hybrid: 91, vector: 74, bm25: 68 },
+  { label: 'Answer Relevancy', hybrid: 93, vector: 78, bm25: 71 },
+  { label: 'Context Precision', hybrid: 88, vector: 70, bm25: 65 },
+  { label: 'Context Recall', hybrid: 86, vector: 72, bm25: 64 },
+];
 
-  const [agentQuery, setAgentQuery] = useState<string>('');
-  const [agentRunning, setAgentRunning] = useState<boolean>(false);
-  const [agentStages, setAgentStages] = useState<AgentStageEvent[]>([]);
-  const [agentAnswer, setAgentAnswer] = useState<string>('');
-  const [agentCitations, setAgentCitations] = useState<AISummary['citations']>([]);
-  const [agentTookMs, setAgentTookMs] = useState<number | null>(null);
+type FooterModalType = 'privacy' | 'terms' | 'support' | null;
 
-  const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
-  const [docStats, setDocStats] = useState<KnowledgeStats>({
-    total_documents: 0,
-    total_chunks: 0,
-    total_bytes: 0,
-  });
-  const [uploading, setUploading] = useState<boolean>(false);
-  const [hubMessage, setHubMessage] = useState<string>('');
-
-  const [evalData, setEvalData] = useState<EvalMetricsResponse | null>(null);
-  const [evalRunning, setEvalRunning] = useState<boolean>(false);
-
-  const [history, setHistory] = useState<ResearchHistoryItem[]>([]);
-
-  const API_BASE_URL =
-    process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000';
-
-  useEffect(() => {
-    const saved = window.localStorage.getItem('docudex_history_v1');
-    if (saved) setHistory(JSON.parse(saved));
-    void fetchDocuments();
-    void fetchEval();
-  }, []);
-
-  const recordHistory = (q: string, mode: 'hybrid' | 'agentic', took_ms: number | null) => {
-    const entry: ResearchHistoryItem = {
-      query: q,
-      mode,
-      took_ms,
-      timestamp: new Date().toLocaleTimeString(),
-    };
-    setHistory((prev) => {
-      const updated = [entry, ...prev.filter((h) => h.query !== q || h.mode !== mode)].slice(0, 20);
-      window.localStorage.setItem('docudex_history_v1', JSON.stringify(updated));
-      return updated;
-    });
-  };
-
-  const fetchDocuments = async () => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/documents`);
-      if (res.ok) {
-        const data = await res.json();
-        setDocuments(data.documents || []);
-        if (data.stats) setDocStats(data.stats);
-      }
-    } catch {
-      // backend may not be running yet
-    }
-  };
-
-  const fetchEval = async () => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/eval`);
-      if (res.ok) {
-        const data: EvalMetricsResponse = await res.json();
-        setEvalData(data);
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const executeSearch = async (searchQuery: string) => {
-    const trimmed = searchQuery.trim();
-    if (!trimmed) return;
-
-    setQuery(trimmed);
-    setActiveModule('search');
-    setLoading(true);
-    setAiLoading(true);
-    setError('');
-    setResults([]);
-    setAiSummary(null);
-    setSearchTime(null);
-    setAiTime(null);
-    setLastQuery(trimmed);
-    setProfileData(null);
-    setHighlightedIdx(null);
-
-    const fetchSummary = async () => {
-      try {
-        const res = await fetch(
-          `${API_BASE_URL}/api/v1/search/generate?q=${encodeURIComponent(trimmed)}`
-        );
-        if (res.ok) {
-          const data = await res.json();
-          setAiSummary({ answer: data.answer, citations: data.citations });
-          setAiTime(typeof data.took_ms === 'number' ? data.took_ms : null);
-        }
-      } catch (err) {
-        console.error('AI Generate Error:', err);
-      } finally {
-        setAiLoading(false);
-      }
-    };
-    void fetchSummary();
-
-    try {
-      const endpoint = explainMode ? '/api/v1/search/explain' : '/api/v1/search';
-      const response = await fetch(
-        `${API_BASE_URL}${endpoint}?q=${encodeURIComponent(trimmed)}&k=${k}&profile=true`
-      );
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-      const data = await response.json();
-      setResults(data.results || []);
-      const took = typeof data.took_ms === 'number' ? data.took_ms : null;
-      setSearchTime(took);
-      setProfileData(data.profile_data || null);
-      recordHistory(trimmed, 'hybrid', took);
-    } catch (err) {
-      console.error('Search error:', err);
-      setError('Failed to connect to the local backend API (http://localhost:8000).');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const runAgenticResearch = (qInput: string) => {
-    const trimmed = qInput.trim();
-    if (!trimmed || agentRunning) return;
-
-    setAgentQuery(trimmed);
-    setActiveModule('agentic');
-    setAgentRunning(true);
-    setAgentStages([]);
-    setAgentAnswer('');
-    setAgentCitations([]);
-    setAgentTookMs(null);
-    setError('');
-
-    const es = new EventSource(
-      `${API_BASE_URL}/api/v1/agent/stream?q=${encodeURIComponent(trimmed)}&k=5`
-    );
-
-    es.onmessage = (evt) => {
-      try {
-        const payload = JSON.parse(evt.data);
-        if (payload.type === 'stage') {
-          setAgentStages((prev) => [
-            ...prev,
-            {
-              stage: payload.stage,
-              label: payload.label,
-              status: payload.status,
-              detail: payload.detail,
-              duration_ms: payload.duration_ms,
-              sub_questions: payload.sub_questions,
-            },
-          ]);
-        } else if (payload.type === 'result') {
-          setAgentAnswer(payload.answer || '');
-          setAgentCitations(payload.citations || []);
-          setAgentTookMs(typeof payload.took_ms === 'number' ? payload.took_ms : null);
-          recordHistory(trimmed, 'agentic', payload.took_ms ?? null);
-          setAgentRunning(false);
-          es.close();
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    es.onerror = () => {
-      setError('SSE stream disconnected. Ensure FastAPI backend is running on port 8000.');
-      setAgentRunning(false);
-      es.close();
-    };
-  };
-
-  const handleUploadFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploading(true);
-    setHubMessage('');
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      const res = await fetch(`${API_BASE_URL}/api/v1/documents/upload`, {
-        method: 'POST',
-        body: formData,
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || 'Upload failed');
-      }
-      const data = await res.json();
-      setHubMessage(`Indexed "${data.document.filename}" (${data.document.total_chunks} chunks).`);
-      await fetchDocuments();
-    } catch (err) {
-      setHubMessage(err instanceof Error ? err.message : 'Upload failed');
-    } finally {
-      setUploading(false);
-      e.target.value = '';
-    }
-  };
-
-  const handleDeleteDoc = async (docId: string) => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/documents/${docId}`, {
-        method: 'DELETE',
-      });
-      if (res.ok) {
-        await fetchDocuments();
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleRunEval = async () => {
-    setEvalRunning(true);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/eval/run`, { method: 'POST' });
-      if (res.ok) {
-        const data: EvalMetricsResponse = await res.json();
-        setEvalData(data);
-      }
-    } finally {
-      setEvalRunning(false);
-    }
-  };
-
-  const navItems: Array<{ id: ActiveModule; num: string; label: string; badge?: string; icon: ReactNode }> = [
-    {
-      id: 'knowledge',
-      num: '01',
-      label: 'Knowledge Hub',
-      badge: String(docStats.total_documents),
-      icon: (
-        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'search',
-      num: '02',
-      label: 'Hybrid Search',
-      icon: (
-        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'agentic',
-      num: '03',
-      label: 'Agentic Research',
-      badge: 'SSE',
-      icon: (
-        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M13 10V3L4 14h7v7l9-11h-7z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'graph',
-      num: '04',
-      label: 'Knowledge Graph',
-      icon: (
-        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'eval',
-      num: '05',
-      label: 'Evaluation Center',
-      icon: (
-        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'history',
-      num: '06',
-      label: 'Research History',
-      badge: history.length ? String(history.length) : undefined,
-      icon: (
-        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-      ),
-    },
-  ];
+export default function LandingPage() {
+  const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const [footerModal, setFooterModal] = useState<FooterModalType>(null);
+  const scenario = PREVIEW_SCENARIOS[selectedIdx];
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row text-[#18181B]">
-      {/* Left Editorial Sidebar */}
-      <aside
-        className="w-full lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--border-ink)]/25 backdrop-blur-sm flex flex-col justify-between p-4"
+    <div className="min-h-screen text-[var(--ink-primary)] relative overflow-x-hidden">
+      {/* Atmospheric Theme-Matched Flowing Waves & Glowing Orbs Backdrop */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 -z-10 overflow-hidden"
+      >
+        {/* Top-left & top-right ambient glows */}
+        <div
+          className="absolute -top-32 -left-24 w-[520px] h-[520px] rounded-full blur-3xl opacity-55"
+          style={{ backgroundColor: 'var(--accent-soft)' }}
+        />
+        <div
+          className="absolute top-12 -right-28 w-[560px] h-[560px] rounded-full blur-3xl opacity-45"
+          style={{ backgroundColor: 'var(--accent-secondary-soft)' }}
+        />
+        <div
+          className="absolute bottom-[-140px] left-1/3 w-[600px] h-[420px] rounded-full blur-3xl opacity-40"
+          style={{ backgroundColor: 'var(--accent-tertiary-soft)' }}
+        />
+
+        {/* Sweeping organic wave ribbons */}
+        <svg
+          viewBox="0 0 1440 900"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          preserveAspectRatio="xMidYMid slice"
+          className="w-full h-full opacity-65"
+        >
+          <path
+            d="M-120 340 C 260 210, 580 460, 960 320 C 1220 225, 1380 280, 1560 210 L 1560 440 C 1320 510, 1080 430, 820 510 C 480 615, 180 450, -120 530 Z"
+            fill="var(--accent-soft)"
+            fillOpacity="0.45"
+          />
+          <path
+            d="M-80 120 C 320 40, 640 220, 1040 120 C 1260 65, 1400 110, 1540 70"
+            stroke="var(--accent-secondary)"
+            strokeOpacity="0.12"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M-80 620 C 280 540, 620 740, 1020 620 C 1240 555, 1390 610, 1540 560"
+            stroke="var(--accent-tertiary)"
+            strokeOpacity="0.16"
+            strokeWidth="2"
+            strokeDasharray="4 8"
+          />
+          <circle
+            cx="1240"
+            cy="220"
+            r="140"
+            fill="var(--accent-secondary-soft)"
+            fillOpacity="0.5"
+          />
+        </svg>
+      </div>
+
+      {/* Minimal Top Navbar */}
+      <nav
+        className="sticky top-0 z-30 border-b border-[var(--border-ink)]/10 backdrop-blur-md"
         style={{ backgroundColor: 'var(--bg-sidebar)' }}
       >
-        <div>
-          <div className="px-2 py-2 mb-6 border-b border-[var(--border-ink)]/15 pb-4 flex items-center gap-3">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <Link href="/" className="flex items-center gap-2.5">
             <div
-              className="w-10 h-10 rounded-xl border border-[var(--border-ink)] flex items-center justify-center font-extrabold text-lg shadow-sm shrink-0 transition-colors"
+              className="w-8 h-8 rounded-lg border border-[var(--border-ink)]/25 flex items-center justify-center font-extrabold text-sm shadow-xs"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                color: 'var(--accent-secondary)',
+              }}
+            >
+              D
+            </div>
+            <span className="text-base font-bold tracking-tight text-[var(--ink-primary)]">
+              Docudex
+            </span>
+          </Link>
+
+          <div className="hidden md:flex items-center gap-8 text-xs font-medium text-[var(--ink-secondary)]">
+            <a href="#workflow" className="hover:text-[var(--ink-primary)] transition-colors">
+              How It Works
+            </a>
+            <a href="#features" className="hover:text-[var(--ink-primary)] transition-colors">
+              Features
+            </a>
+            <a href="#benchmarks" className="hover:text-[var(--ink-primary)] transition-colors">
+              Benchmarks
+            </a>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <ThemeSwitcher />
+            <Link
+              href="/app"
+              className="px-4 py-2 rounded-full text-xs font-semibold bg-[var(--accent-primary)] text-[var(--accent-primary-text)] border border-[var(--border-ink)]/25 hover:opacity-90 transition-opacity whitespace-nowrap shadow-xs"
+            >
+              Launch App →
+            </Link>
+          </div>
+        </div>
+      </nav>
+
+      {/* Concept A: Centered Editorial Hero */}
+      <section className="max-w-5xl mx-auto px-4 sm:px-6 pt-14 pb-10 text-center">
+        <div
+          className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full border border-[var(--border-ink)]/15 font-mono-tech text-[10px] font-semibold uppercase tracking-[0.14em] mb-6 shadow-xs"
+          style={{
+            backgroundColor: 'var(--surface-paper)',
+            color: 'var(--ink-secondary)',
+          }}
+        >
+          <span
+            className="w-2 h-2 rounded-full"
+            style={{ backgroundColor: 'var(--accent-primary)' }}
+          />
+          Private · Offline · Intelligent
+        </div>
+
+        <h1 className="font-serif-editorial text-5xl sm:text-6xl md:text-7xl font-normal tracking-tight text-[var(--ink-primary)] leading-[1.04] max-w-4xl mx-auto">
+          Your documents hold answers.{' '}
+          <span className="italic text-[var(--accent-secondary)]">Discover them</span> with
+          Docudex.
+        </h1>
+
+        <p className="mt-5 text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed max-w-xl mx-auto">
+          Search. Understand. Discover. An autonomous, self-correcting research platform that
+          connects your private PDFs, manuals, and notes—strictly on your own machine.
+        </p>
+
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <Link
+            href="/app"
+            className="px-6 py-3 rounded-full text-xs sm:text-sm font-semibold bg-[var(--ink-primary)] text-white hover:opacity-90 transition-all shadow-sm"
+          >
+            Explore Docudex →
+          </Link>
+          <a
+            href="#workflow"
+            className="px-6 py-3 rounded-full text-xs sm:text-sm font-semibold bg-[var(--surface-paper)] text-[var(--ink-primary)] border border-[var(--border-ink)]/20 hover:border-[var(--border-ink)]/50 transition-all shadow-xs"
+          >
+            See how it works ▶
+          </a>
+        </div>
+      </section>
+
+      {/* Large Centered Product Showcase Mockup */}
+      <section className="max-w-5xl mx-auto px-4 sm:px-6 pb-16">
+        <div
+          className="rounded-2xl border border-[var(--border-ink)]/15 bg-[var(--surface-paper)] overflow-hidden"
+          style={{
+            boxShadow: '0 24px 60px -15px rgba(24, 24, 27, 0.12), 0 4px 16px -4px rgba(24, 24, 27, 0.05)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-[var(--border-subtle)] bg-[var(--surface-paper)]">
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#E5E0DC]" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#E5E0DC]" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#E5E0DC]" />
+              </div>
+              <span className="font-mono-tech text-[11px] font-semibold text-[var(--ink-secondary)]">
+                Docudex Overview · Local Workspace
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {PREVIEW_SCENARIOS.map((sc, idx) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => setSelectedIdx(idx)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-all cursor-pointer border ${selectedIdx === idx
+                    ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-text)] border-[var(--border-ink)]/30'
+                    : 'bg-[var(--surface-muted)]/40 text-[var(--ink-secondary)] border-transparent hover:border-[var(--border-ink)]/20'
+                    }`}
+                >
+                  {sc.tab}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12">
+            <div className="hidden md:flex md:col-span-3 flex-col justify-between p-4 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+              <div className="space-y-1.5">
+                {['01 Knowledge Hub', '02 Hybrid Search', '03 Agentic Research', '04 Knowledge Graph', '05 Evaluation'].map(
+                  (item, i) => (
+                    <div
+                      key={item}
+                      className={`px-3 py-2 rounded-lg text-xs font-medium ${i === 1
+                        ? 'bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold'
+                        : 'text-[var(--ink-secondary)]'
+                        }`}
+                    >
+                      {item}
+                    </div>
+                  )
+                )}
+              </div>
+              <div className="pt-4 border-t border-[var(--border-subtle)] text-[11px] font-mono-tech text-[var(--ink-muted)]">
+                External APIs: <span className="text-[var(--accent-secondary)] font-semibold">0 (Offline)</span>
+              </div>
+            </div>
+
+            <div className="md:col-span-9 p-5 sm:p-6 space-y-5">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                  <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">
+                    Search Latency
+                  </div>
+                  <div className="text-xl font-bold font-mono-tech text-[var(--ink-primary)] mt-0.5">
+                    {scenario.latency}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                  <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">
+                    Hybrid MRR@10
+                  </div>
+                  <div className="text-xl font-bold font-mono-tech text-[var(--accent-secondary)] mt-0.5">
+                    {scenario.mrr}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                  <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">
+                    Evidence Status
+                  </div>
+                  <div className="text-sm font-bold text-[var(--accent-tertiary)] mt-1.5">
+                    Verified ✓
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-[var(--ink-primary)]">
+                    {scenario.query}
+                  </span>
+                  <span className="font-mono-tech text-[10px] text-[var(--ink-muted)]">
+                    {scenario.corpusLabel}
+                  </span>
+                </div>
+                <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
+                  {scenario.finding}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {scenario.sources.map((src, i) => (
+                  <div
+                    key={i}
+                    className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/25 text-xs"
+                  >
+                    <span className="font-medium text-[var(--ink-primary)] truncate">
+                      <span className="font-mono-tech font-bold text-[var(--accent-secondary)] mr-1.5">
+                        [{i + 1}]
+                      </span>
+                      {src.doc} · p.{src.page}
+                    </span>
+                    <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold shrink-0 ml-2">
+                      {src.method}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5-Step "How It Works" Horizontal Flow */}
+      <section id="workflow" className="max-w-5xl mx-auto px-4 sm:px-6 py-12 border-t border-[var(--border-ink)]/10">
+        <div className="text-center mb-8">
+          <span
+            className="inline-block font-mono-tech text-[10px] font-semibold uppercase tracking-[0.14em] px-3 py-1 rounded-full mb-3"
+            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--ink-primary)' }}
+          >
+            How It Works
+          </span>
+          <h2 className="font-serif-editorial text-3xl sm:text-4xl text-[var(--ink-primary)]">
+            From scattered documents to connected knowledge.
+          </h2>
+          <p className="text-sm text-[var(--ink-secondary)] mt-1">
+            An intelligent local pipeline that understands, retrieves, and verifies information.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+          {PIPELINE_STEPS.map((st, idx) => (
+            <div
+              key={st.title}
+              className="relative p-4 rounded-2xl border border-[var(--border-ink)]/12 bg-[var(--surface-paper)] text-center shadow-xs"
+            >
+              <div
+                className="w-8 h-8 mx-auto rounded-full flex items-center justify-center font-mono-tech text-xs font-bold mb-2.5"
+                style={{
+                  backgroundColor:
+                    idx % 2 === 0 ? 'var(--accent-secondary-soft)' : 'var(--accent-tertiary-soft)',
+                  color: idx % 2 === 0 ? 'var(--accent-secondary)' : 'var(--accent-tertiary)',
+                }}
+              >
+                0{idx + 1}
+              </div>
+              <div className="text-xs font-bold text-[var(--ink-primary)]">{st.title}</div>
+              <div className="text-[11px] font-mono-tech text-[var(--ink-muted)] mt-0.5">
+                {st.sub}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* 4-Card "Powerful Features" Grid */}
+      <section id="features" className="max-w-5xl mx-auto px-4 sm:px-6 py-12 border-t border-[var(--border-ink)]/10">
+        <div className="text-center mb-9">
+          <span
+            className="inline-block font-mono-tech text-[10px] font-semibold uppercase tracking-[0.14em] px-3 py-1 rounded-full mb-3"
+            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--ink-primary)' }}
+          >
+            Powerful Features
+          </span>
+          <h2 className="font-serif-editorial text-3xl sm:text-4xl text-[var(--ink-primary)]">
+            Built for deeper research and smarter discovery.
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[
+            {
+              title: 'Hybrid Search',
+              desc: 'Combine classical BM25 and semantic signals for precise, identifier-safe results.',
+              bg: 'var(--accent-secondary-soft)',
+              color: 'var(--accent-secondary)',
+              icon: (
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+              ),
+            },
+            {
+              title: 'Knowledge Graph',
+              desc: 'Explore connected concepts visually across your private documents.',
+              bg: 'var(--accent-tertiary-soft)',
+              color: 'var(--accent-tertiary)',
+              icon: (
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" />
+                </svg>
+              ),
+            },
+            {
+              title: 'Evaluation Center',
+              desc: 'Benchmark retrieval with MRR@10, NDCG@10, and RAGAS quality metrics.',
+              bg: 'var(--accent-soft)',
+              color: 'var(--ink-primary)',
+              icon: (
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                </svg>
+              ),
+            },
+            {
+              title: 'Research Replay',
+              desc: 'Trace and replay every stage of your SSE agentic research workflow.',
+              bg: 'var(--surface-muted)',
+              color: 'var(--ink-primary)',
+              icon: (
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              ),
+            },
+          ].map((feat) => (
+            <div
+              key={feat.title}
+              className="p-5 rounded-2xl border border-[var(--border-ink)]/12 bg-[var(--surface-paper)] flex flex-col justify-between gap-4 shadow-xs"
+            >
+              <div>
+                <div
+                  className="w-10 h-10 rounded-xl flex items-center justify-center mb-3.5"
+                  style={{ backgroundColor: feat.bg, color: feat.color }}
+                >
+                  {feat.icon}
+                </div>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">{feat.title}</h3>
+                <p className="text-xs text-[var(--ink-secondary)] leading-relaxed mt-1.5">
+                  {feat.desc}
+                </p>
+              </div>
+              <Link
+                href="/app"
+                className="text-xs font-semibold text-[var(--accent-secondary)] hover:underline"
+              >
+                Open module →
+              </Link>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Dark Privacy Showcase Banner */}
+      <section className="max-w-5xl mx-auto px-4 sm:px-6 py-8">
+        <div className="rounded-2xl bg-[#14172B] text-white p-7 sm:p-10 flex flex-col md:flex-row items-center justify-between gap-8 shadow-lg">
+          <div className="flex items-start gap-5 max-w-xl">
+            <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+              <svg className="w-6 h-6 text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+              </svg>
+            </div>
+            <div>
+              <h2 className="font-serif-editorial text-3xl sm:text-4xl text-white leading-tight">
+                Your knowledge should remain yours.
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300 mt-2 leading-relaxed">
+                Docudex runs entirely on your device. No cloud LLMs, no external API keys, and no
+                data leaks—just complete privacy and control for your organization.
+              </p>
+              <Link
+                href="/app"
+                className="inline-block mt-4 px-5 py-2.5 rounded-full text-xs font-semibold bg-[var(--accent-primary)] text-[var(--accent-primary-text)] hover:opacity-90 transition-opacity"
+              >
+                Upload Private Docs →
+              </Link>
+            </div>
+          </div>
+
+          <div className="w-full md:w-56 p-4 rounded-xl bg-white/5 border border-white/10 font-mono-tech text-[11px] text-slate-300 space-y-2 shrink-0">
+            <div className="flex justify-between">
+              <span className="text-slate-400">Cloud Calls</span>
+              <span className="text-emerald-400 font-bold">0</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Storage</span>
+              <span className="text-white">Local Disk</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Synthesis</span>
+              <span className="text-indigo-300">On-Premise</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* RAGAS Evaluation Split Section */}
+      <section id="benchmarks" className="max-w-5xl mx-auto px-4 sm:px-6 py-12">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+          {/* Chart Card */}
+          <div className="lg:col-span-7 rounded-2xl border border-[var(--border-ink)]/12 bg-[var(--surface-paper)] p-6 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+              <span className="text-xs font-bold text-[var(--ink-primary)]">
+                RAGAS Evaluation Results
+              </span>
+              <div className="flex items-center gap-3 text-[11px] font-mono-tech text-[var(--ink-secondary)]">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--accent-secondary)' }} />
+                  Hybrid
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--accent-primary)' }} />
+                  Vector
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--accent-tertiary)' }} />
+                  BM25
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-4 items-end h-40 pt-4 border-b border-[var(--border-subtle)]">
+              {RAGAS_BARS.map((group) => (
+                <div key={group.label} className="flex flex-col items-center h-full justify-end">
+                  <div className="flex items-end gap-1.5 h-full w-full justify-center pb-2">
+                    <div
+                      className="w-3 rounded-t-sm"
+                      style={{ height: `${group.hybrid}%`, backgroundColor: 'var(--accent-secondary)' }}
+                      title={`Hybrid: ${group.hybrid}%`}
+                    />
+                    <div
+                      className="w-3 rounded-t-sm"
+                      style={{ height: `${group.vector}%`, backgroundColor: 'var(--accent-primary)' }}
+                      title={`Vector: ${group.vector}%`}
+                    />
+                    <div
+                      className="w-3 rounded-t-sm"
+                      style={{ height: `${group.bm25}%`, backgroundColor: 'var(--accent-tertiary)' }}
+                      title={`BM25: ${group.bm25}%`}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-4 gap-4 pt-2 text-center font-mono-tech text-[10px] text-[var(--ink-muted)]">
+              {RAGAS_BARS.map((g) => (
+                <span key={g.label}>{g.label}</span>
+              ))}
+            </div>
+          </div>
+
+          {/* Right Insights Copy */}
+          <div className="lg:col-span-5 space-y-4">
+            <span
+              className="inline-block font-mono-tech text-[10px] font-semibold uppercase tracking-[0.14em] px-3 py-1 rounded-full"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--ink-primary)' }}
+            >
+              Research Insights
+            </span>
+            <h2 className="font-serif-editorial text-3xl sm:text-4xl text-[var(--ink-primary)] leading-tight">
+              Evaluate. Compare. Improve.
+            </h2>
+            <p className="text-sm text-[var(--ink-secondary)] leading-relaxed">
+              Run live benchmarks against your uploaded corpus, compare Hybrid RRF against
+              vector-only and BM25 baselines, and inspect RAGAS scores in real time.
+            </p>
+            <Link
+              href="/app"
+              className="inline-block px-5 py-2.5 rounded-full text-xs font-semibold bg-[var(--accent-primary)] text-[var(--accent-primary-text)] border border-[var(--border-ink)]/25 hover:opacity-90 transition-opacity shadow-xs"
+            >
+              Open Evaluation Center →
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* Bottom Docudex Strip CTA */}
+      <section className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 pb-14">
+        <div
+          className="rounded-2xl border border-[var(--border-ink)]/15 p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6 shadow-xs"
+          style={{ backgroundColor: 'var(--surface-muted)' }}
+        >
+          <div className="flex items-center gap-3.5">
+            <div
+              className="w-10 h-10 rounded-xl border border-[var(--border-ink)]/25 flex items-center justify-center font-extrabold text-base shrink-0"
               style={{
                 backgroundColor: 'var(--accent-soft)',
                 color: 'var(--accent-secondary)',
@@ -368,695 +610,149 @@ export default function HomePage() {
               D
             </div>
             <div>
-              <div className="text-lg font-extrabold tracking-tight text-[var(--ink-primary)] leading-tight">
-                Docudex
-              </div>
+              <div className="text-base font-extrabold text-[var(--ink-primary)]">Docudex</div>
               <div className="font-serif-editorial italic text-xs text-[var(--ink-secondary)]">
                 Search. Understand. Discover.
               </div>
             </div>
           </div>
 
-          <nav className="space-y-2 mb-6">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveModule(item.id)}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer border ${
-                  activeModule === item.id
-                    ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-text)] border-[var(--border-ink)] shadow-[1.5px_2px_0_var(--border-ink)]'
-                    : 'bg-white/80 text-[var(--ink-primary)] border-[var(--border-subtle)] hover:border-[var(--border-ink)] hover:bg-white'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <span
-                    className={`w-6 h-6 rounded-full flex items-center justify-center ${
-                      activeModule === item.id
-                        ? 'bg-[var(--ink-primary)] text-white'
-                        : 'bg-[var(--surface-muted)] text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    {item.icon}
-                  </span>
-                  <span>{item.label}</span>
-                </span>
-                {item.badge && (
-                  <span
-                    className={`font-mono-tech text-[10px] px-2 py-0.5 rounded-full border border-[var(--border-ink)]/20 ${
-                      activeModule === item.id
-                        ? 'bg-[var(--ink-primary)] text-white'
-                        : 'bg-[var(--accent-tertiary-soft)] text-[var(--accent-tertiary)] font-bold'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            ))}
-          </nav>
+          <div className="text-center md:text-left">
+            <div className="text-sm sm:text-base font-bold text-[var(--ink-primary)]">
+              Stop searching through documents. Start discovering knowledge.
+            </div>
+          </div>
+
+          <Link
+            href="/app"
+            className="px-6 py-3 rounded-full text-xs sm:text-sm font-semibold bg-[var(--ink-primary)] text-white hover:opacity-90 transition-opacity whitespace-nowrap shadow-sm"
+          >
+            Launch Docudex →
+          </Link>
         </div>
+      </section>
 
-        <div className="hidden lg:block pt-4 border-t border-[#27272A]/15 space-y-2">
-          <div className="flex items-center justify-between text-[11px] font-mono-tech text-[#52525B] px-2">
-            <span>Indexed Chunks</span>
-            <strong className="text-[#18181B]">{docStats.total_chunks}</strong>
+      {/* Full Working Footer */}
+      <footer className="border-t border-[var(--border-ink)]/15 py-7">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[var(--ink-muted)]">
+          <div className="font-mono-tech text-[11px] text-center sm:text-left">
+            © 2026 Docudex. Built for private organizations, researchers &amp; curious minds.
           </div>
-          <div className="flex items-center justify-between text-[11px] font-mono-tech text-[#52525B] px-2">
-            <span>External APIs</span>
-            <span className="text-[#2E6B3E] font-semibold">Disabled (0)</span>
+
+          <div className="flex flex-wrap items-center gap-5 font-medium">
+            <button
+              type="button"
+              onClick={() => setFooterModal('privacy')}
+              className="hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+            >
+              Privacy
+            </button>
+            <button
+              type="button"
+              onClick={() => setFooterModal('terms')}
+              className="hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+            >
+              Terms
+            </button>
+            <button
+              type="button"
+              onClick={() => setFooterModal('support')}
+              className="hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+            >
+              Support
+            </button>
+
+            <div className="h-3.5 w-px bg-[var(--border-ink)]/20" />
+
+            <a
+              href="https://github.com/Ankit-cs/HybridSearchEngine"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Docudex on GitHub"
+              title="GitHub Repository"
+              className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors"
+            >
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                <path
+                  fillRule="evenodd"
+                  d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
+                  clipRule="evenodd"
+                />
+              </svg>
+            </a>
+
+            <a
+              href="https://x.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Docudex on X"
+              title="X (Twitter)"
+              className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors"
+            >
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+              </svg>
+            </a>
           </div>
         </div>
-      </aside>
+      </footer>
 
-      {/* Main Workspace */}
-      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-10 max-w-5xl mx-auto w-full">
-        {/* Editorial Header */}
-        <header className="mb-7 pb-4 border-b border-[var(--border-ink)]/25 flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ink-secondary)]">
-              00 / Private Organization Intelligence
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#18181B] mt-1">
-              {activeModule === 'search' && 'Hybrid Search & Evidence Explorer'}
-              {activeModule === 'agentic' && 'Autonomous Agentic Research'}
-              {activeModule === 'knowledge' && 'Knowledge Hub'}
-              {activeModule === 'graph' && 'Knowledge Graph Explorer'}
-              {activeModule === 'eval' && 'Evaluation Center'}
-              {activeModule === 'history' && 'Research History'}
-            </h1>
-            <p className="font-serif-editorial italic text-lg text-[#52525B] mt-0.5">
-              100% offline retrieval across your uploaded private documents — zero data leaves this machine
-            </p>
-          </div>
-          <ThemeSwitcher />
-        </header>
-
-        {/* MODULE: HYBRID SEARCH */}
-        {activeModule === 'search' && (
-          <>
-            <div className="editorial-card p-4 mb-6">
-              <form
-                onSubmit={(e: FormEvent<HTMLFormElement>) => {
-                  e.preventDefault();
-                  void executeSearch(query);
-                }}
-                className="flex flex-col sm:flex-row gap-3"
-              >
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search across your uploaded private documents..."
-                  className="editorial-input flex-1 px-4 py-3 rounded-xl text-sm"
-                  autoFocus
-                />
-
-                <div className="flex items-center gap-2.5">
-                  <div className="flex items-center editorial-input rounded-xl px-3 py-2.5">
-                    <span className="font-mono-tech text-[11px] text-[#71717A] mr-2">k=</span>
-                    <input
-                      id="k-val"
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={k}
-                      onChange={(e) => setK(Number(e.target.value) || 10)}
-                      className="w-10 text-center font-mono-tech text-xs font-semibold text-[#18181B] bg-transparent focus:outline-none"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={loading || !query.trim()}
-                    className="editorial-btn-primary px-6 py-3 rounded-xl text-xs font-semibold cursor-pointer"
-                  >
-                    {loading ? 'Searching...' : 'Search'}
-                  </button>
-                </div>
-              </form>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-3 border-t border-[#DED7D2]">
-                <label
-                  htmlFor="explain-mode"
-                  className="inline-flex items-center gap-2 text-xs text-[#52525B] cursor-pointer select-none"
-                >
-                  <input
-                    type="checkbox"
-                    id="explain-mode"
-                    checked={explainMode}
-                    onChange={(e) => setExplainMode(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded border-[#27272A] accent-[#8C3B4A]"
-                  />
-                  <span>Evidence Explorer Mode</span>
-                </label>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {SUGGESTED_QUERIES.map((sq) => (
-                    <button
-                      key={sq}
-                      type="button"
-                      onClick={() => void executeSearch(sq)}
-                      className="editorial-pill text-[11px] px-2.5 py-1 rounded-full cursor-pointer"
-                    >
-                      {sq}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <LivePipelineMonitor
-              loading={loading}
-              aiLoading={aiLoading}
-              searchTime={searchTime}
-              aiTime={aiTime}
-              profileData={profileData}
-              error={error}
-              resultCount={results.length}
-              lastQuery={lastQuery}
-            />
-
-            {error && (
-              <div className="mb-5 editorial-card p-4 border-[#8C3B4A] bg-[#F3DCE0]/40 text-[#8C3B4A] text-xs font-medium">
-                {error}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              <div className="lg:col-span-2 space-y-5">
-                {(aiLoading || aiSummary) && (
-                  <div className="editorial-card p-5">
-                    <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-[var(--border-subtle)]">
-                      <span className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-secondary)]">
-                        Local Offline Synthesis
-                      </span>
-                      {aiTime !== null && !aiLoading && (
-                        <span className="font-mono-tech text-xs font-semibold px-2 py-0.5 rounded-full bg-[var(--accent-tertiary-soft)] text-[var(--accent-tertiary)]">
-                          {aiTime.toFixed(0)}ms
-                        </span>
-                      )}
-                    </div>
-
-                    {aiLoading ? (
-                      <div className="space-y-2.5">
-                        <div className="skeleton-box h-3.5 w-full" />
-                        <div className="skeleton-box h-3.5 w-5/6" />
-                      </div>
-                    ) : (
-                      <div className="text-sm text-[var(--ink-primary)] leading-relaxed">
-                        {aiSummary?.answer?.split(/(\[\d+\])/g).map((part, idx) => {
-                          const match = part.match(/\[(\d+)\]/);
-                          if (match) {
-                            const citNum = Number(match[1]) - 1;
-                            return (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() => setHighlightedIdx(citNum)}
-                                className="inline-block bg-[var(--accent-soft)] text-[var(--ink-primary)] border border-[var(--border-ink)]/30 px-1.5 py-0.5 rounded text-[11px] mx-0.5 font-mono-tech font-semibold cursor-pointer"
-                              >
-                                {part}
-                              </button>
-                            );
-                          }
-                          return part;
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {!loading &&
-                  results.map((r, i) => (
-                    <article
-                      key={`${r.doc_id}-${i}`}
-                      className={`editorial-card p-5 transition-all ${
-                        highlightedIdx === i ? 'ring-2 ring-[var(--accent-secondary)]' : ''
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
-                        <div className="text-sm font-bold text-[var(--ink-primary)]">
-                          {r.source_name || r.title || 'Document'}
-                          {r.page !== undefined && (
-                            <span className="ml-2 text-xs font-mono-tech font-normal text-[var(--ink-muted)]">
-                              — Page {r.page}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5 font-mono-tech text-[10px]">
-                          {r.retrieval_method && (
-                            <span className="px-2 py-0.5 rounded-full bg-[var(--accent-secondary-soft)] text-[var(--accent-secondary)] font-semibold">
-                              {r.retrieval_method}
-                            </span>
-                          )}
-                          {r.initial_rank !== undefined && (
-                            <span className="px-2 py-0.5 rounded-full bg-[var(--surface-muted)] border border-[var(--border-subtle)] text-[var(--ink-secondary)]">
-                              Rank #{r.initial_rank}
-                            </span>
-                          )}
-                          {r.rerank_score !== undefined && (
-                            <span className="px-2 py-0.5 rounded-full bg-[var(--accent-tertiary-soft)] text-[var(--accent-tertiary)] font-semibold">
-                              Rerank {r.rerank_score}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
-                        {r.snippet || 'No snippet available.'}
-                      </p>
-
-                      {r.components && (
-                        <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] grid grid-cols-3 gap-4">
-                          <div>
-                            <div className="flex justify-between text-[11px] mb-1">
-                              <span className="font-semibold text-[var(--ink-primary)]">BM25</span>
-                              <span className="font-mono-tech text-[var(--ink-secondary)]">
-                                {r.components.bm25.toFixed(2)}
-                              </span>
-                            </div>
-                            <div className="w-full bg-[var(--border-subtle)]/60 rounded-full h-1.5">
-                              <div
-                                className="h-1.5 rounded-full"
-                                style={{
-                                  backgroundColor: 'var(--accent-tertiary)',
-                                  width: `${Math.min(100, Math.max(0, r.components.bm25 * 10))}%`,
-                                }}
-                              />
-                            </div>
-                          </div>
-                          <div>
-                            <div className="flex justify-between text-[11px] mb-1">
-                              <span className="font-semibold text-[var(--ink-primary)]">Semantic</span>
-                              <span className="font-mono-tech text-[var(--ink-secondary)]">
-                                {r.components.semantic.toFixed(2)}
-                              </span>
-                            </div>
-                            <div className="w-full bg-[var(--border-subtle)]/60 rounded-full h-1.5">
-                              <div
-                                className="h-1.5 rounded-full"
-                                style={{
-                                  backgroundColor: 'var(--accent-secondary)',
-                                  width: `${Math.min(100, Math.max(0, r.components.semantic * 100))}%`,
-                                }}
-                              />
-                            </div>
-                          </div>
-                          <div>
-                            <div className="flex justify-between text-[11px] mb-1">
-                              <span className="font-semibold text-[var(--ink-primary)]">Graph</span>
-                              <span className="font-mono-tech text-[var(--ink-secondary)]">
-                                {r.components.graph.toFixed(2)}
-                              </span>
-                            </div>
-                            <div className="w-full bg-[var(--border-subtle)]/60 rounded-full h-1.5">
-                              <div
-                                className="h-1.5 rounded-full"
-                                style={{
-                                  backgroundColor: 'var(--accent-primary)',
-                                  width: `${Math.min(100, Math.max(0, r.components.graph * 100))}%`,
-                                }}
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </article>
-                  ))}
-              </div>
-
-              <div className="space-y-5">
-                {aiSummary?.citations && aiSummary.citations.length > 0 && (
-                  <div className="editorial-card p-4">
-                    <div className="font-mono-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)] mb-3">
-                      Evidence Explorer ({aiSummary.citations.length} Sources)
-                    </div>
-                    <div className="space-y-2.5">
-                      {aiSummary.citations.map((c, i) => (
-                        <button
-                          key={i}
-                          type="button"
-                          onClick={() => setHighlightedIdx(i)}
-                          className="w-full text-left p-3 rounded-xl bg-[var(--surface-muted)]/60 hover:bg-[var(--accent-soft)]/50 border border-[var(--border-subtle)] transition-colors cursor-pointer"
-                        >
-                          <div className="text-xs font-semibold text-[var(--ink-primary)] mb-1">
-                            <span className="font-mono-tech text-[var(--accent-secondary)] mr-1.5">
-                              [{c.id}]
-                            </span>
-                            {c.source}
-                          </div>
-                          {c.text && (
-                            <p className="text-[11px] text-[var(--ink-secondary)] line-clamp-2">{c.text}</p>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </>
-        )}
-
-        {/* MODULE: AGENTIC RESEARCH (SSE) */}
-        {activeModule === 'agentic' && (
-          <div className="space-y-5">
-            <div className="editorial-card p-4">
-              <form
-                onSubmit={(e: FormEvent<HTMLFormElement>) => {
-                  e.preventDefault();
-                  runAgenticResearch(agentQuery);
-                }}
-                className="flex flex-col sm:flex-row gap-3"
-              >
-                <input
-                  type="text"
-                  value={agentQuery}
-                  onChange={(e) => setAgentQuery(e.target.value)}
-                  placeholder="Ask a multi-step question across your private documents..."
-                  className="editorial-input flex-1 px-4 py-3 rounded-xl text-sm"
-                />
-                <button
-                  type="submit"
-                  disabled={agentRunning || !agentQuery.trim()}
-                  className="editorial-btn-primary px-6 py-3 rounded-xl text-xs font-semibold cursor-pointer"
-                >
-                  {agentRunning ? 'Streaming SSE...' : 'Run Agentic Research'}
-                </button>
-              </form>
-              <div className="flex flex-wrap gap-1.5 mt-3 pt-3 border-t border-[#DED7D2]">
-                {SUGGESTED_QUERIES.map((sq) => (
-                  <button
-                    key={sq}
-                    type="button"
-                    onClick={() => runAgenticResearch(sq)}
-                    className="editorial-pill text-[11px] px-2.5 py-1 rounded-full cursor-pointer"
-                  >
-                    {sq}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {agentStages.length > 0 && (
-              <div className="editorial-card p-5">
-                <div className="flex items-center justify-between mb-4 pb-2 border-b border-[var(--border-subtle)]">
-                  <span className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
-                    Live Agentic Execution Workflow (SSE)
-                  </span>
-                  {agentTookMs !== null && (
-                    <span className="font-mono-tech text-xs font-semibold px-2 py-0.5 rounded-full bg-[var(--accent-tertiary-soft)] text-[var(--accent-tertiary)]">
-                      Total: {agentTookMs}ms
-                    </span>
-                  )}
-                </div>
-                <div className="space-y-3">
-                  {agentStages.map((st, idx) => (
-                    <div
-                      key={`${st.stage}-${idx}`}
-                      className="flex items-start justify-between gap-4 p-3.5 rounded-xl bg-[var(--surface-muted)]/50 border border-[var(--border-subtle)]"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-[var(--ink-primary)]">{st.label}</span>
-                          <span
-                            className="text-[10px] font-mono-tech px-2 py-0.5 rounded-full font-semibold"
-                            style={{
-                              backgroundColor:
-                                st.status === 'retried'
-                                  ? 'var(--accent-tertiary-soft)'
-                                  : 'var(--accent-secondary-soft)',
-                              color:
-                                st.status === 'retried'
-                                  ? 'var(--accent-tertiary)'
-                                  : 'var(--accent-secondary)',
-                            }}
-                          >
-                            {st.status === 'retried' ? 'Self-Corrected (Retry)' : 'Completed'}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[var(--ink-secondary)] mt-1">{st.detail}</p>
-                      </div>
-                      <span className="font-mono-tech text-xs font-semibold text-[var(--accent-secondary)] shrink-0">
-                        {st.duration_ms}ms
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {agentAnswer && (
-              <div className="editorial-card p-5">
-                <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-secondary)] mb-2">
-                  Grounded Local Report
-                </div>
-                <p className="text-sm text-[var(--ink-primary)] leading-relaxed mb-4">{agentAnswer}</p>
-                {agentCitations && agentCitations.length > 0 && (
-                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
-                    <div className="text-[10px] font-mono-tech uppercase text-[var(--ink-secondary)]">
-                      Evidence Explorer Citations
-                    </div>
-                    {agentCitations.map((c, idx) => (
-                      <div key={idx} className="p-3 rounded-xl bg-[var(--surface-muted)]/50 border border-[var(--border-subtle)] text-xs">
-                        <div className="font-semibold text-[var(--ink-primary)]">
-                          <span className="font-mono-tech text-[var(--accent-secondary)] mr-1.5">[{c.id}]</span>
-                          {c.source} {c.page ? `— Page ${c.page}` : ''}
-                          {c.retrieval_method && (
-                            <span className="ml-2 font-mono-tech text-[10px] text-[var(--accent-tertiary)]">
-                              ({c.retrieval_method}, rank #{c.initial_rank})
-                            </span>
-                          )}
-                        </div>
-                        {c.text && <p className="text-[11px] text-[var(--ink-secondary)] mt-1">{c.text}</p>}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* MODULE: KNOWLEDGE HUB */}
-        {activeModule === 'knowledge' && (
-          <div className="space-y-5">
-            <div className="editorial-card p-5 flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-sm font-bold text-[#18181B]">
-                  Upload Private Organization Documents
-                </h2>
-                <p className="text-xs text-[#52525B] mt-0.5">
-                  Supports PDF, DOCX, TXT, Markdown, and HTML. Indexed locally with zero external APIs.
-                </p>
-              </div>
-              <label className="editorial-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer">
-                {uploading ? 'Indexing...' : 'Upload Private Document'}
-                <input
-                  type="file"
-                  accept=".pdf,.docx,.txt,.md,.markdown,.html,.htm"
-                  onChange={(e) => void handleUploadFile(e)}
-                  className="hidden"
-                />
-              </label>
-            </div>
-
-            {hubMessage && (
-              <div className="editorial-card p-3.5 bg-[#DCF0DF]/50 border-[#2E6B3E] text-[#2E6B3E] text-xs font-medium">
-                {hubMessage}
-              </div>
-            )}
-
-            <div className="editorial-card overflow-hidden">
-              <div className="px-4 py-3 border-b border-[#DED7D2] bg-[#FDFCFB] flex justify-between text-xs font-semibold text-[#18181B]">
-                <span>Indexed Documents ({documents.length})</span>
-                <span className="font-mono-tech text-[#52525B]">
-                  {docStats.total_chunks} total chunks
-                </span>
-              </div>
-              <div className="divide-y divide-[#DED7D2]">
-                {documents.map((doc) => (
-                  <div
-                    key={doc.doc_id}
-                    className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
-                  >
-                    <div>
-                      <div className="font-semibold text-[#18181B]">{doc.filename}</div>
-                      <div className="font-mono-tech text-[11px] text-[#71717A] mt-0.5">
-                        {doc.file_type.toUpperCase()} · {doc.total_chunks} chunks ·{' '}
-                        {(doc.size_bytes / 1024).toFixed(1)} KB
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="px-2.5 py-0.5 rounded-full bg-[var(--accent-secondary-soft)] text-[var(--accent-secondary)] font-mono-tech text-[10px] font-semibold">
-                        {doc.status}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteDoc(doc.doc_id)}
-                        className="text-[var(--accent-tertiary)] hover:underline text-xs font-semibold cursor-pointer"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                ))}
-                {documents.length === 0 && (
-                  <div className="p-10 text-center text-xs text-[#52525B]">
-                    No private documents uploaded yet. Click &quot;Upload Private Document&quot; to index your files locally.
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* MODULE: KNOWLEDGE GRAPH */}
-        {activeModule === 'graph' && <GraphExplorer />}
-
-        {/* MODULE: EVALUATION CENTER */}
-        {activeModule === 'eval' && (
-          <div className="space-y-5">
-            <div className="editorial-card p-5 flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-sm font-bold text-[#18181B]">
-                  Retrieval &amp; RAGAS Evaluation Center
-                </h2>
-                <p className="text-xs text-[#52525B] mt-0.5">
-                  Benchmark Hybrid RRF vs. Vector-only &amp; BM25-only retrieval on your local corpus.
-                </p>
-              </div>
+      {/* Footer Info Modal (Privacy / Terms / Support) */}
+      {footerModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-xs p-4"
+          onClick={() => setFooterModal(null)}
+        >
+          <div
+            className="editorial-card max-w-md w-full p-6 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
+              <h3 className="text-base font-bold text-[var(--ink-primary)] capitalize">
+                Docudex {footerModal}
+              </h3>
               <button
                 type="button"
-                onClick={() => void handleRunEval()}
-                disabled={evalRunning}
-                className="editorial-btn-primary px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+                onClick={() => setFooterModal(null)}
+                className="text-xs font-mono-tech px-2 py-1 rounded-md hover:bg-[var(--surface-muted)] cursor-pointer"
               >
-                {evalRunning ? 'Running Benchmark...' : 'Run Live Benchmark'}
+                Close
               </button>
             </div>
-
-            {evalData && (
-              <>
-                {evalData.hit_rate !== undefined && (
-                  <div className="editorial-card p-4 flex flex-wrap gap-6 text-xs font-mono-tech">
-                    <span>
-                      Live Hit Rate: <strong className="text-[#2E6B3E]">{(evalData.hit_rate * 100).toFixed(0)}%</strong>
-                    </span>
-                    <span>
-                      Avg Latency: <strong className="text-[#8C3B4A]">{evalData.avg_latency_ms}ms</strong>
-                    </span>
-                    <span>
-                      Corpus Chunks: <strong className="text-[#18181B]">{evalData.corpus_stats.total_chunks}</strong>
-                    </span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {Object.entries(evalData.metrics.retrieval).map(([name, m]) => (
-                    <div key={name} className="editorial-card p-4">
-                      <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-secondary)] mb-3">
-                        {name.replace('_', ' ')}
-                      </div>
-                      <div className="space-y-2 text-xs font-mono-tech">
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">MRR@10</span>
-                          <strong className="text-[var(--ink-primary)]">{m.mrr_at_10}</strong>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">NDCG@10</span>
-                          <strong className="text-[var(--ink-primary)]">{m.ndcg_at_10}</strong>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">Recall@10</span>
-                          <strong className="text-[var(--accent-tertiary)]">{m.recall_at_10}</strong>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">Avg Latency</span>
-                          <span className="text-[var(--accent-secondary)]">{m.avg_latency_ms}ms</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="editorial-card p-5">
-                  <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[#52525B] mb-3">
-                    RAGAS Answer Quality Metrics
-                  </div>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    {Object.entries(evalData.metrics.ragas).map(([metric, val]) => (
-                      <div key={metric} className="p-3.5 rounded-xl bg-[var(--surface-muted)]/60 border border-[var(--border-subtle)]">
-                        <div className="text-[10px] font-mono-tech uppercase text-[var(--ink-muted)]">
-                          {metric.replace('_', ' ')}
-                        </div>
-                        <div className="text-xl font-mono-tech font-bold text-[var(--accent-secondary)] mt-1">
-                          {(val * 100).toFixed(0)}%
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </>
+            {footerModal === 'privacy' && (
+              <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
+                Docudex runs 100% offline on your local machine. Uploaded PDF, DOCX, TXT, and
+                Markdown files are stored only in your local <code className="font-mono-tech">data/</code>{' '}
+                directory and are never sent to external APIs or cloud LLMs.
+              </p>
+            )}
+            {footerModal === 'terms' && (
+              <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
+                Docudex is open-source software released under the MIT License. You retain full
+                ownership and control of all indexed documents and research outputs generated
+                within your local workspace.
+              </p>
+            )}
+            {footerModal === 'support' && (
+              <div className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed space-y-2">
+                <p>
+                  Need help setting up the FastAPI backend or Next.js frontend? Check the full
+                  setup guide in <code className="font-mono-tech">readme.md</code> or open an
+                  issue on GitHub.
+                </p>
+                <a
+                  href="https://github.com/Ankit-cs/HybridSearchEngine/issues"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block font-semibold text-[var(--accent-secondary)] hover:underline"
+                >
+                  Open GitHub Issues →
+                </a>
+              </div>
             )}
           </div>
-        )}
-
-        {/* MODULE: RESEARCH HISTORY */}
-        {activeModule === 'history' && (
-          <div className="editorial-card overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#DED7D2] bg-[#FDFCFB] flex justify-between items-center text-xs font-semibold text-[#18181B]">
-              <span>Saved Research History ({history.length})</span>
-              {history.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHistory([]);
-                    localStorage.removeItem('docudex_history_v1');
-                  }}
-                  className="text-[#8C3B4A] hover:underline cursor-pointer"
-                >
-                  Clear History
-                </button>
-              )}
-            </div>
-            <div className="divide-y divide-[#DED7D2]">
-              {history.map((item, idx) => (
-                <div
-                  key={idx}
-                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
-                >
-                  <div>
-                    <div className="font-semibold text-[#18181B]">{item.query}</div>
-                    <div className="font-mono-tech text-[11px] text-[#71717A] mt-0.5">
-                      {item.mode.toUpperCase()} · {item.timestamp}
-                      {item.took_ms !== null ? ` · ${item.took_ms}ms` : ''}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      item.mode === 'agentic'
-                        ? runAgenticResearch(item.query)
-                        : void executeSearch(item.query)
-                    }
-                    className="editorial-pill px-3 py-1 rounded-full text-xs font-semibold cursor-pointer"
-                  >
-                    Re-run
-                  </button>
-                </div>
-              ))}
-              {history.length === 0 && (
-                <div className="p-10 text-center text-xs text-[#52525B]">
-                  No research history yet. Run a Hybrid Search or Agentic Research query.
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </main>
+        </div>
+      )}
     </div>
   );
 }
