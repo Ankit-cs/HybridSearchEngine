@@ -28,11 +28,14 @@ def _reconstruct_openalex_abstract(inv_index: Dict[str, List[int]] | None) -> st
     return " ".join(w for w in words if w).strip()
 
 
-def _fetch_openalex_fallback(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
+def _fetch_openalex_fallback(query: str, max_results: int = 5, start: int = 0) -> List[Dict[str, Any]]:
+    per_page = max(1, min(max_results, 200))
+    page_num = max(1, (start // per_page) + 1)
     params = urllib.parse.urlencode(
         {
             "search": query.strip(),
-            "per-page": max(1, min(max_results, 15)),
+            "per-page": per_page,
+            "page": page_num,
             "filter": "has_abstract:true",
         }
     )
@@ -68,13 +71,18 @@ def _fetch_openalex_fallback(query: str, max_results: int = 5) -> List[Dict[str,
     return papers
 
 
-def fetch_arxiv_papers(query: str, max_results: int = 3, max_retries: int = 2) -> List[Dict[str, Any]]:
+def fetch_arxiv_papers(
+    query: str,
+    max_results: int = 3,
+    max_retries: int = 2,
+    start: int = 0,
+) -> List[Dict[str, Any]]:
     """Fetch paper metadata and abstracts from arXiv, falling back to OpenAlex on failure."""
     params = urllib.parse.urlencode(
         {
             "search_query": f"all:{query.strip()}",
-            "start": 0,
-            "max_results": max(1, min(max_results, 15)),
+            "start": max(0, start),
+            "max_results": max(1, min(max_results, 200)),
             "sortBy": "relevance",
             "sortOrder": "descending",
         }
@@ -105,7 +113,7 @@ def fetch_arxiv_papers(query: str, max_results: int = 3, max_retries: int = 2) -
 
     if not xml_bytes:
         try:
-            return _fetch_openalex_fallback(query, max_results=max_results)
+            return _fetch_openalex_fallback(query, max_results=max_results, start=start)
         except Exception as oa_exc:
             msg = str(last_err) or type(last_err).__name__ if last_err else "Unknown error"
             raise RuntimeError(f"arXiv ({msg}) and OpenAlex ({oa_exc}) both failed") from oa_exc

@@ -182,6 +182,7 @@ def delete_document(doc_id: str, kb_id: str = "default"):
 class ArxivImportRequest(BaseModel):
     query: str
     max_results: int = 3
+    start: int = 0
     category: str = "Research"
     kb_id: str = "default"
 
@@ -191,7 +192,7 @@ def import_from_arxiv(body: ArxivImportRequest):
     if not body.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
     try:
-        papers = fetch_arxiv_papers(body.query, max_results=body.max_results)
+        papers = fetch_arxiv_papers(body.query, max_results=body.max_results, start=body.start)
     except Exception as exc:
         msg = str(exc) or type(exc).__name__
         raise HTTPException(status_code=502, detail=f"arXiv fetch failed: {msg}")
@@ -207,8 +208,17 @@ def import_from_arxiv(body: ArxivImportRequest):
             f"URL: {p['url']}\n\n"
             f"Abstract\n{p['summary']}\n"
         ).encode("utf-8")
-        doc_meta = hub.ingest_file(f"arxiv_{safe_id}.txt", content, category=body.category)
+        doc_meta = hub.ingest_file(
+            f"arxiv_{safe_id}.txt",
+            content,
+            category=body.category,
+            skip_faiss_warm=True,
+            skip_cache_rebuild=True,
+        )
         imported.append(doc_meta)
+
+    if imported:
+        hub.finalize_batch()
 
     return {
         "imported_count": len(imported),

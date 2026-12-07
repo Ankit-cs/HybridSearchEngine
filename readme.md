@@ -253,7 +253,7 @@ cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-uvicorn api.app:app --reload --port 8000
+.\venv\Scripts\python.exe -m uvicorn api.app:app --reload --port 8000
 ```
 
 - **Swagger UI:** `http://localhost:8000/docs`
@@ -278,7 +278,32 @@ npm run dev
 ### 4. Quick Start Workflow
 1. Open **http://localhost:3000** and navigate to **01 Knowledge Hub**.
 2. Upload your private `PDF`, `DOCX`, `TXT`, `MD`, or `HTML` files.
-3. Switch to **02 Hybrid Search** or **03 Agentic Research (SSE)** to query your documents, watch live `ms` telemetry, and inspect page-level citations in the **Evidence Explorer**.
+3. Switch to **02 Hybrid Search** (or **Compare All 3**) and **03 Agentic Research (SSE)** to query your documents, watch live `ms` telemetry, and inspect page-level citations in the **Evidence Explorer**.
+
+### 5. Live Fetching & Bulk Indexing Research Papers (500+ to 10,000 Docs)
+With the backend running on port `8000`, open a second PowerShell terminal and run this script to fetch research papers across AI/RAG/IR topics (supports up to `200` papers per request via arXiv with automatic OpenAlex fallback, SHA-256 deduplication, and single-batch FAISS warming):
+
+```powershell
+$topics = @(
+  "retrieval augmented generation RAG",
+  "hybrid search BM25 dense retrieval",
+  "reciprocal rank fusion information retrieval",
+  "cross encoder neural reranking",
+  "corrective retrieval augmented generation",
+  "knowledge graph PageRank entity linking",
+  "vector database HNSW approximate nearest neighbor",
+  "learning to rank LambdaMART LightGBM",
+  "query expansion pseudo relevance feedback",
+  "hallucination detection citation verification LLM"
+)
+
+foreach ($topic in $topics) {
+  $body = @{ query = $topic; max_results = 50; category = "Research" } | ConvertTo-Json
+  $res = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/documents/arxiv" -ContentType "application/json" -Body $body
+  Write-Host "$topic -> Total Docs: $($res.stats.total_documents) | Total Chunks: $($res.stats.total_chunks)" -ForegroundColor Green
+  Start-Sleep -Seconds 2
+}
+```
 
 ---
 

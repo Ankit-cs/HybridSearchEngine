@@ -66,7 +66,13 @@ class RandomizedLSABackend:
                 df[t] = df.get(t, 0) + 1
 
         effective_min_df = 2 if n >= 20 else self.min_df
-        terms = sorted([t for t, c in df.items() if c >= effective_min_df])
+        # Cap vocab to top 4000 terms by DF so memory stays bounded at 10,000+ docs
+        terms_sorted = sorted(
+            [t for t, c in df.items() if c >= effective_min_df],
+            key=lambda t: df[t],
+            reverse=True,
+        )[:4000]
+        terms = sorted(terms_sorted)
         if not terms:
             terms = sorted(df.keys())
         if not terms:

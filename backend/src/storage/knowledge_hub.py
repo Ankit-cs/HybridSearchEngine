@@ -276,9 +276,19 @@ class KnowledgeHubStore:
 
         def _worker() -> None:
             try:
+                import numpy as np
+
                 texts = [c.get("grounded_text") or f"[Document: {c['source_name']}] {c['text']}" for c in self.chunks]
-                vecs = self._encode_texts(texts)
-                if vecs is not None:
+                # Encode in batches of 256 so RAM stays bounded for 10,000+ documents
+                vec_batches = []
+                for start in range(0, len(texts), 256):
+                    batch_vecs = self._encode_texts(texts[start : start + 256])
+                    if batch_vecs is None:
+                        vec_batches = []
+                        break
+                    vec_batches.append(batch_vecs)
+                if vec_batches:
+                    vecs = np.vstack(vec_batches)
                     self.vector_index.build_and_save(current_ids, vecs)
             except Exception:
                 pass
@@ -340,6 +350,8 @@ class KnowledgeHubStore:
         category: str = "Private Docs",
         deep_ocr: bool = False,
         preferred_ocr: Optional[str] = None,
+        skip_faiss_warm: bool = False,
+        skip_cache_rebuild: bool = False,
     ) -> Dict[str, Any]:
         file_hash = hashlib.sha256(content).hexdigest()[:16]
         for existing in self.documents:
@@ -404,10 +416,18 @@ class KnowledgeHubStore:
         self.chunks.extend(created_chunks)
         self.tables.extend(created_tables)
         self.query_cache.clear()
-        self._rebuild_bm25_cache()
-        self.warm_faiss_async()
+        if not skip_cache_rebuild:
+            self._rebuild_bm25_cache()
+        if not skip_faiss_warm:
+            self.warm_faiss_async()
         self._log_audit(safe_name, category, doc_meta["status"], len(created_chunks))
         return doc_meta
+
+    def finalize_batch(self) -> None:
+        """Rebuild BM25/LSA/PageRank caches and warm FAISS once after a bulk ingest."""
+        self.query_cache.clear()
+        self._rebuild_bm25_cache()
+        self.warm_faiss_async()
 
     def reocr_page(self, doc_id: str, page_number: int, preferred_ocr: Optional[str] = None) -> Dict[str, Any]:
         """On-demand single-page OCR repair (PixelRead)."""
