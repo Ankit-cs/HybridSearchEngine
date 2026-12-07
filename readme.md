@@ -46,30 +46,33 @@ All document parsing, chunking, indexing, retrieval, graph construction, and cit
 Docudex is organized into **6 integrated workspace modules**:
 
 ### 01. Knowledge Hub
-- Upload **PDF**, **DOCX**, **TXT**, **Markdown (`.md`)**, and **HTML** documents directly from the UI.
-- **Page-Aware Parsing & Chunking**: Extracts text per page (for PDFs) and splits into overlapping ~220-word chunks with 40-word overlap to preserve context across boundaries.
-- **Local Persistence**: Stores uploaded files under `data/uploads/` and chunk metadata in `data/knowledge_hub.json`.
-- **Instant Indexing & Management**: Newly uploaded documents are immediately searchable; documents can be inspected or deleted at any time.
+- Upload **PDF**, **DOCX**, **TXT**, **Markdown (`.md`)**, and **HTML** documents directly from the UI, or import from **arXiv** (with automatic **OpenAlex** fallback) and public URLs.
+- **Unicode & Sentence-Bounded Chunking**: Index/query-symmetric Unicode NFKC + accent folding (`UnicodeTextAnalyzer`), abbreviation-aware sentence splitting, `tiktoken` (`cl100k_base`) 300-token bounded chunks with `<20`-word tail merging, `[Document | Section]` title grounding, and MD5 `chunk_hash` deduplication.
+- **Adaptive PDF + OCR Pipeline**: Extracts digital PDFs natively via `pypdf` and triggers an optional fallback OCR chain (`rapidocr` -> `tesseract`) on low-text/scanned pages, plus on-demand single-page re-OCR (`POST /api/v1/documents/{doc_id}/pages/{page_number}/reocr`).
+- **SQLite WAL + FTS5 + Persistent FAISS**: Stores documents, chunks, FTS5 full-text indexes, and L1/L2 semantic caches in `data/knowledge_hub.db` (auto-migrating legacy `knowledge_hub.json`), with disk-persisted FAISS vectors (`IndexFlatIP` auto-upgrading to `IndexHNSWSQ` int8 at 10k+ chunks) and a 48D **Randomized LSA** zero-GPU fallback. Multi-tenant isolation is supported via `kb_id`.
 
-### 02. Hybrid Search & Evidence Explorer
-- Runs hybrid retrieval combining **BM25 lexical scoring** and **semantic similarity** over your private corpus.
-- **Retrieval Inspector**: Toggleable per-result breakdown showing **BM25**, **Semantic**, and **Graph** score bars.
-- **Local Grounded Synthesis**: Synthesizes concise answers locally with clickable `[1]`, `[2]` inline citations.
+### 02. Hybrid Search, 3-Mode Comparison & Offline Translation
+- **3-Mode Toggle & Side-by-Side Comparison (`Compare All 3`)**: Switch between **Keyword (BM25)**, **Semantic**, and **Hybrid** or run all three side-by-side in a 3-column comparison grid with inline **Expand** and **Full View** inspection modals to demonstrate how Hybrid Search solves both the lexical gap and semantic drift.
+- **Pluggable Fusion & Discrepancy Guards**: Supports **Weighted RRF (`k=60`)**, **DBSF** (Distribution-Based Score Fusion), and **Synergy + BM25 Discrepancy** scoring, followed by a `700ms` budget-bounded `CrossEncoder` + proper-case topic-alignment reranker (`BudgetedReranker`), two-pass SHA-256/cosine deduplication, and **MMR diversification**.
+- **Boolean AST & Multimodal Query Syntax**: Supports `type:pdf`, `category:...`, `section:methods`, `"exact phrase"`, `-exclude`, and Boolean `AND`/`OR`/`NOT`/`(...)`, separating `keyword_text()` from `semantic_text()` so `-exclude` terms never bias dense vector search.
+- **Verified Recovery Planner**: When queries return empty or weak matches, executes candidate relaxations (`drop_filters`, `relax_quotes`, `relax_boolean`, `spellcheck`) and returns suggestions with verified hit counts.
+- **100% Offline Multi-Language Response Translation**: Translates AI summaries, search snippets, comparison cards, and Agentic Research reports into Hindi, Marathi, Spanish, French, German, Japanese, Chinese, or Arabic using locally cached `facebook/nllb-200-distilled-600M` (or local Ollama).
 
 ### 03. Agentic Research (Live SSE Workflow)
-- Streams real-time backend state transitions over **Server-Sent Events (`GET /api/v1/agent/stream`)** instead of showing a generic loading spinner.
-- Automatically detects comparative, explanatory, and factual queries, grades retrieved evidence, and triggers **self-correction (query expansion + re-retrieval)** if initial confidence is low.
+- Streams real-time backend state transitions over **Server-Sent Events (`GET /api/v1/agent/stream`)**.
+- Executes all planned `sub_questions`, runs `BudgetedReranker`, triggers **PRF (Pseudo-Relevance Feedback) + entity expansion** on low-confidence evidence, isolates passages inside `<source>` prompt-injection guards, and outputs an extract-only `AnswerCard` alongside `citation_verification` (`supporting_excerpt`), `contradictions`, and `research_gaps`.
 
 ### 04. Knowledge Graph Explorer
-- Dynamically extracts key concepts and document-entity relationships from your uploaded files.
+- Builds a weighted document–concept graph and computes **O(E) PageRank** authority scores with dangling-node mass redistribution (`src/graph/pagerank.py`).
 - Interactive 2D force-directed graph (`react-force-graph-2d`) with click-to-focus and zoom.
 
-### 05. Evaluation Center
-- Compares **Hybrid RRF** against **Vector-Only** and **BM25-Only** baselines using **MRR@10**, **NDCG@10**, **Recall@10**, and **Average Latency (ms)**.
-- Displays **RAGAS** quality metrics (**Faithfulness**, **Context Relevance**, **Context Recall**, **Answer Relevance**) and includes a **Run Live Benchmark** action against your current uploaded corpus.
+### 05. Evaluation & Telemetry Center
+- Tracks rolling **`p50` / `p95` / `p99` latencies**, **L1 exact / L2 semantic cache hit rates**, and 3-state **CircuitBreaker** status (`GET /api/v1/search/telemetry`).
+- Includes `Precision@K`, `Recall@K`, `MRR@K`, `nDCG@K`, `judged@K` hole diagnostics, SQuAD-style answer normalization, and **paired bootstrap 95% confidence intervals** (`src/evaluation/benchmark_suite.py`).
 
-### 06. Research History
+### 06. Research History & Interactive Landing Overview
 - Persists past **Hybrid Search** and **Agentic Research** queries in `localStorage` with mode tags, timestamps, and measured latency (`ms`) for 1-click re-execution.
+- All 5 workspace preview tabs (`01 Knowledge Hub` – `05 Evaluation`) and 3 domain scenarios on the landing page (`src/app/page.tsx`) are interactive.
 
 ---
 
@@ -166,19 +169,30 @@ HybridSearchEngine/
 │   ├── src/
 │   │   ├── agent/
 │   │   │   ├── crag.py                # Corrective RAG workflow
-│   │   │   ├── llm_client.py          # 100% offline local extractive synthesizer
+│   │   │   ├── grounding.py           # <source> injection guard, citation verifier, AnswerCard, token budget
+│   │   │   ├── llm_client.py          # 100% offline Ollama + query-aware extractive synthesizer
 │   │   │   ├── memory.py              # Episodic & working memory
 │   │   │   └── router.py              # Query intent router
-│   │   ├── evaluation/                # MRR, NDCG, and evaluation harness
-│   │   ├── graph/                     # Graph ETL & 1-hop expansion retrieval
-│   │   ├── indexer/                   # Inverted index, FTS, compression, parallel search
-│   │   ├── parser/                    # PDF, HTML, TXT, MD, CSV, JSON loaders
-│   │   ├── preprocessing/             # Chunker, cleaner, tokenizer, stopwords
-│   │   ├── query/                     # SearchEngine orchestrator & query parser
-│   │   ├── ranking/                   # BM25, TF-IDF, LightGBM LTR, fixed-point sort
+│   │   ├── evaluation/
+│   │   │   └── benchmark_suite.py     # nDCG, judged@K, SQuAD normalization & paired bootstrap CIs
+│   │   ├── graph/
+│   │   │   └── pagerank.py            # O(E) PageRank authority & concept graph builder
+│   │   ├── indexer/                   # Inverted index, FTS, compression (lazy), parallel search
+│   │   ├── metrics/
+│   │   │   └── telemetry.py           # Rolling p50/p95/p99 telemetry & 3-state CircuitBreaker
+│   │   ├── parser/
+│   │   │   ├── adaptive_pdf.py        # Native PDF + RapidOCR/Tesseract fallback & page re-OCR
+│   │   │   └── arxiv_fetcher.py       # arXiv Atom fetcher with OpenAlex fallback
+│   │   ├── preprocessing/
+│   │   │   └── advanced_chunker.py    # UnicodeTextAnalyzer & SentenceBoundedChunker (tiktoken + MD5)
+│   │   ├── query/
+│   │   │   └── query_pipeline.py      # Multimodal parser, Boolean AST compiler, PRF & RecoveryPlanner
+│   │   ├── ranking/
+│   │   │   └── hybrid_fusion.py       # Weighted RRF, DBSF, Synergy, BudgetedReranker & MMR
 │   │   ├── semantic/                  # FAISS store, embeddings, cross-encoder, expander
 │   │   ├── storage/
-│   │   │   ├── knowledge_hub.py       # Private document store, chunker & BM25 search
+│   │   │   ├── knowledge_hub.py       # Private document store, hybrid pipeline & orchestration
+│   │   │   ├── sqlite_store.py        # SQLite WAL + FTS5, L1/L2 cache, Flat/HNSW-SQ8 & 48D LSA
 │   │   │   ├── acid.py                # ACID transaction manager
 │   │   │   ├── catalog.py             # SQLite snapshot catalog
 │   │   │   ├── document_store.py      # Parquet document store
@@ -189,7 +203,8 @@ HybridSearchEngine/
 │   │       ├── logger.py
 │   │       └── snippet.py
 │   ├── scripts/                       # Training & benchmarking scripts
-│   ├── tests/                         # Unit tests
+│   ├── tests/
+│   │   └── test_hybrid_upgrades.py    # End-to-end unittest suite for all upgraded modules
 │   └── requirements.txt
 ├── frontend/
 │   ├── public/
@@ -272,17 +287,40 @@ npm run dev
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/health` | Returns API health and `private-offline` mode |
-| `GET` | `/api/v1/documents` | Lists all uploaded documents and corpus chunk stats |
-| `POST` | `/api/v1/documents/upload` | Uploads, parses, chunks, and indexes a private document |
-| `DELETE` | `/api/v1/documents/{doc_id}` | Deletes a document and its indexed chunks |
-| `GET` | `/api/v1/search` | Hybrid search (`q`, `k`, `profile=true`) |
+| `GET` | `/api/v1/documents` | Lists all uploaded documents and corpus stats (`kb_id` aware) |
+| `POST` | `/api/v1/documents/upload` | Uploads, parses (`deep_ocr` optional), chunks, and indexes a document |
+| `POST` | `/api/v1/documents/{doc_id}/pages/{page_number}/reocr` | Re-runs OCR on a single PDF page and updates SQLite/FTS5/FAISS |
+| `POST` | `/api/v1/documents/arxiv` | Fetches papers from arXiv (with automatic OpenAlex fallback) |
+| `POST` | `/api/v1/documents/url` | Ingests a public HTTP/HTTPS webpage (with SSRF checks) |
+| `DELETE` | `/api/v1/documents/{doc_id}` | Deletes a document and rebuilds indexes cleanly |
+| `GET` | `/api/v1/search` | Hybrid search (`q`, `k`, `kb_id`, `retrieval_mode`, `fusion_mode=rrf|dbsf|score_space`, `profile=true`) |
+| `GET` | `/api/v1/search/telemetry` | Rolling `p50`/`p95`/`p99` latencies, L1/L2 cache hit rates, and circuit breaker state |
+| `POST` | `/api/v1/search/translate` | 100% offline batch translation via cached NLLB-200 or local Ollama |
 | `GET` | `/api/v1/search/explain` | Hybrid search with Evidence Explorer & score breakdowns |
 | `GET` | `/api/v1/search/generate` | Local citation-grounded answer synthesis |
-| `GET` | `/api/v1/agent/stream` | Server-Sent Events (SSE) stream of the 6-stage agentic workflow |
+| `GET` | `/api/v1/agent/stream` | SSE stream of the 6-stage agentic workflow (`AnswerCard`, `<source>` guard, verification) |
 | `GET` | `/api/v1/agent/smart` | Non-streaming CRAG agentic endpoint |
-| `GET` | `/api/v1/graph` | Dynamic concept-entity graph built from uploaded documents |
+| `GET` | `/api/v1/graph` | Dynamic PageRank-weighted concept-entity graph (`kb_id` aware) |
 | `GET` | `/api/v1/eval` | Retrieval comparison & RAGAS evaluation metrics |
 | `POST` | `/api/v1/eval/run` | Executes a live retrieval benchmark on the uploaded corpus |
+
+### Offline Privacy Lockdown (`backend/.env`)
+
+To guarantee zero outbound network calls at runtime (even for model checks or optional features), keep `GEMINI_API_KEY` blank and set:
+
+```env
+GEMINI_API_KEY=
+ALLOW_ONLINE_TRANSLATION=false
+HF_HUB_OFFLINE=1
+TRANSFORMERS_OFFLINE=1
+```
+
+### Running Tests
+
+```powershell
+cd backend
+.\venv\Scripts\python.exe -m unittest tests.test_hybrid_upgrades -v
+```
 
 ---
 

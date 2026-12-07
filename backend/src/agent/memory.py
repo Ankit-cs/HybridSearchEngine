@@ -242,3 +242,24 @@ class AgentPartitionManager:
     def get_agent_stats(self, agent_id: str) -> dict:
         store = self.get_partition(agent_id)
         return store.get_stats()
+
+    @staticmethod
+    def consolidate_and_prune(entries: list[EpisodicMemoryEntry], min_importance: float = 0.25) -> list[EpisodicMemoryEntry]:
+        """Deduplicate similar memories and prune decayed entries below threshold."""
+        seen_texts: set[str] = set()
+        kept: list[EpisodicMemoryEntry] = []
+        now = time.time()
+        for e in sorted(entries, key=lambda x: x.created_at, reverse=True):
+            age_hours = max(0.0, (now - e.last_accessed_at) / 3600.0)
+            decayed = e.importance_score * math.exp(-e.decay_lambda * age_hours)
+            norm = " ".join(e.text.lower().split())
+            if decayed < min_importance or norm in seen_texts:
+                continue
+            seen_texts.add(norm)
+            kept.append(e)
+        return kept
+
+    @staticmethod
+    def resolve_temporal_conflict(old_entry: EpisodicMemoryEntry, new_entry: EpisodicMemoryEntry) -> EpisodicMemoryEntry:
+        """Bi-temporal conflict arbitration: newer timestamp supersedes older fact."""
+        return new_entry if new_entry.created_at >= old_entry.created_at else old_entry

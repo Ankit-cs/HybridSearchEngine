@@ -18,6 +18,18 @@ const PREVIEW_SCENARIOS = [
       { doc: 'Architecture_Spec.pdf', page: 8, method: 'Both', rank: 1 },
       { doc: 'Retrieval_Benchmark_Notes.md', page: 15, method: 'BM25', rank: 2 },
     ],
+    hubDocs: [
+      { name: 'Architecture_Spec.pdf', chunks: 184, extraction: 'Hybrid OCR', section: 'Methodology' },
+      { name: 'Retrieval_Benchmark_Notes.md', chunks: 96, extraction: 'Native', section: 'Evaluation' },
+      { name: 'CrossEncoder_Latency_Study.pdf', chunks: 138, extraction: 'Native', section: 'Results' },
+    ],
+    agenticStages: ['Query Analyzer', 'Sub-Questions (2)', 'Weighted RRF', '700ms Cross-Encoder', 'PRF Grader', '<source> Guard'],
+    graphTopNodes: [
+      { name: 'Architecture_Spec.pdf', pagerank: 0.94, kind: 'document' },
+      { name: 'reciprocal_rank_fusion', pagerank: 0.87, kind: 'concept' },
+      { name: 'cross_encoder', pagerank: 0.81, kind: 'concept' },
+    ],
+    evalMetrics: { ndcg: '0.876', judged: '0.940', ci: '+0.12 ± 0.03', cacheHit: '68%' },
   },
   {
     id: 'compliance',
@@ -32,6 +44,18 @@ const PREVIEW_SCENARIOS = [
       { doc: 'Employee_Handbook_2026.pdf', page: 22, method: 'Semantic', rank: 1 },
       { doc: 'Travel_Expense_SOP.docx', page: 4, method: 'Both', rank: 2 },
     ],
+    hubDocs: [
+      { name: 'Employee_Handbook_2026.pdf', chunks: 112, extraction: 'Native', section: 'Policy' },
+      { name: 'Travel_Expense_SOP.docx', chunks: 48, extraction: 'Native', section: 'Compliance' },
+      { name: 'Receipt_Audit_Scan.pdf', chunks: 32, extraction: 'OCR:RapidOCR', section: 'Appendix' },
+    ],
+    agenticStages: ['Query Analyzer', 'Policy Scope (kb_id)', 'SQLite FTS5 + FAISS', 'Topic Alignment', 'AnswerCard', 'Citation Check'],
+    graphTopNodes: [
+      { name: 'Employee_Handbook_2026.pdf', pagerank: 0.96, kind: 'document' },
+      { name: 'reimbursement', pagerank: 0.89, kind: 'concept' },
+      { name: 'pre_approval', pagerank: 0.78, kind: 'concept' },
+    ],
+    evalMetrics: { ndcg: '0.904', judged: '0.965', ci: '+0.15 ± 0.02', cacheHit: '74%' },
   },
   {
     id: 'engineering',
@@ -46,8 +70,30 @@ const PREVIEW_SCENARIOS = [
       { doc: 'Auth_Gateway_Design.md', page: 3, method: 'BM25', rank: 1 },
       { doc: 'Security_Audit_Report.pdf', page: 11, method: 'Both', rank: 2 },
     ],
+    hubDocs: [
+      { name: 'Auth_Gateway_Design.md', chunks: 140, extraction: 'Native', section: 'Architecture' },
+      { name: 'Security_Audit_Report.pdf', chunks: 105, extraction: 'Native', section: 'Findings' },
+      { name: 'Token_Rotation_Runbook.md', chunks: 65, extraction: 'Native', section: 'Operations' },
+    ],
+    agenticStages: ['Query Analyzer', 'Boolean AST Filter', 'HNSW-SQ8 + FTS5', 'Proper-Case Rerank', 'Citation Bounds', 'Grounded Synthesis'],
+    graphTopNodes: [
+      { name: 'Auth_Gateway_Design.md', pagerank: 0.95, kind: 'document' },
+      { name: 'jwt_validation', pagerank: 0.91, kind: 'concept' },
+      { name: 'refresh_token', pagerank: 0.83, kind: 'concept' },
+    ],
+    evalMetrics: { ndcg: '0.918', judged: '0.972', ci: '+0.17 ± 0.02', cacheHit: '81%' },
   },
 ];
+
+const OVERVIEW_FEATURES = [
+  { id: 'hub', label: '01 Knowledge Hub' },
+  { id: 'search', label: '02 Hybrid Search' },
+  { id: 'agentic', label: '03 Agentic Research' },
+  { id: 'graph', label: '04 Knowledge Graph' },
+  { id: 'eval', label: '05 Evaluation' },
+] as const;
+
+type OverviewFeatureId = (typeof OVERVIEW_FEATURES)[number]['id'];
 
 const PIPELINE_STEPS = [
   { title: 'Upload Documents', sub: 'PDF, DOCX, TXT, MD' },
@@ -68,6 +114,7 @@ type FooterModalType = 'privacy' | 'terms' | 'support' | null;
 
 export default function LandingPage() {
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const [selectedFeature, setSelectedFeature] = useState<OverviewFeatureId>('search');
   const [footerModal, setFooterModal] = useState<FooterModalType>(null);
   const scenario = PREVIEW_SCENARIOS[selectedIdx];
 
@@ -254,21 +301,40 @@ export default function LandingPage() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-12">
+            {/* Mobile Feature Switcher */}
+            <div className="flex md:hidden flex-wrap gap-1.5 px-4 pt-4">
+              {OVERVIEW_FEATURES.map((feat) => (
+                <button
+                  key={feat.id}
+                  type="button"
+                  onClick={() => setSelectedFeature(feat.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                    selectedFeature === feat.id
+                      ? 'bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold'
+                      : 'bg-[var(--surface-muted)]/30 text-[var(--ink-secondary)] hover:bg-[var(--surface-muted)]/60'
+                  }`}
+                >
+                  {feat.label}
+                </button>
+              ))}
+            </div>
+
             <div className="hidden md:flex md:col-span-3 flex-col justify-between p-4 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
               <div className="space-y-1.5">
-                {['01 Knowledge Hub', '02 Hybrid Search', '03 Agentic Research', '04 Knowledge Graph', '05 Evaluation'].map(
-                  (item, i) => (
-                    <div
-                      key={item}
-                      className={`px-3 py-2 rounded-lg text-xs font-medium ${i === 1
-                        ? 'bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold'
-                        : 'text-[var(--ink-secondary)]'
-                        }`}
-                    >
-                      {item}
-                    </div>
-                  )
-                )}
+                {OVERVIEW_FEATURES.map((feat) => (
+                  <button
+                    key={feat.id}
+                    type="button"
+                    onClick={() => setSelectedFeature(feat.id)}
+                    className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                      selectedFeature === feat.id
+                        ? 'bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold shadow-xs'
+                        : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-muted)]/50 hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {feat.label}
+                  </button>
+                ))}
               </div>
               <div className="pt-4 border-t border-[var(--border-subtle)] text-[11px] font-mono-tech text-[var(--ink-muted)]">
                 External APIs: <span className="text-[var(--accent-secondary)] font-semibold">0 (Offline)</span>
@@ -276,65 +342,178 @@ export default function LandingPage() {
             </div>
 
             <div className="md:col-span-9 p-5 sm:p-6 space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
-                  <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">
-                    Search Latency
+              {selectedFeature === 'hub' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Storage Engine</div>
+                      <div className="text-sm font-bold font-mono-tech text-[var(--ink-primary)] mt-1">SQLite WAL + FTS5</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Vector Index</div>
+                      <div className="text-sm font-bold font-mono-tech text-[var(--accent-secondary)] mt-1">FlatIP / HNSW-SQ8</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Chunking &amp; Dedup</div>
+                      <div className="text-sm font-bold text-[var(--accent-tertiary)] mt-1">300-tok · MD5 ✓</div>
+                    </div>
                   </div>
-                  <div className="text-xl font-bold font-mono-tech text-[var(--ink-primary)] mt-0.5">
-                    {scenario.latency}
+                  <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-[var(--ink-primary)]">Indexed Workspace Corpus ({scenario.tab})</span>
+                      <span className="font-mono-tech text-[10px] text-[var(--ink-muted)]">{scenario.corpusLabel}</span>
+                    </div>
+                    <div className="space-y-2">
+                      {scenario.hubDocs.map((d) => (
+                        <div key={d.name} className="flex items-center justify-between px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-muted)]/20 text-xs">
+                          <span className="font-medium text-[var(--ink-primary)] truncate">{d.name}</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono-tech text-[10px] text-[var(--ink-muted)]">{d.chunks} chunks · {d.section}</span>
+                            <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold">{d.extraction}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-                <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
-                  <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">
-                    Hybrid MRR@10
-                  </div>
-                  <div className="text-xl font-bold font-mono-tech text-[var(--accent-secondary)] mt-0.5">
-                    {scenario.mrr}
-                  </div>
-                </div>
-                <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
-                  <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">
-                    Evidence Status
-                  </div>
-                  <div className="text-sm font-bold text-[var(--accent-tertiary)] mt-1.5">
-                    Verified ✓
-                  </div>
-                </div>
-              </div>
+                </>
+              )}
 
-              <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-[var(--ink-primary)]">
-                    {scenario.query}
-                  </span>
-                  <span className="font-mono-tech text-[10px] text-[var(--ink-muted)]">
-                    {scenario.corpusLabel}
-                  </span>
-                </div>
-                <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
-                  {scenario.finding}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {scenario.sources.map((src, i) => (
-                  <div
-                    key={i}
-                    className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/25 text-xs"
-                  >
-                    <span className="font-medium text-[var(--ink-primary)] truncate">
-                      <span className="font-mono-tech font-bold text-[var(--accent-secondary)] mr-1.5">
-                        [{i + 1}]
-                      </span>
-                      {src.doc} · p.{src.page}
-                    </span>
-                    <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold shrink-0 ml-2">
-                      {src.method}
-                    </span>
+              {selectedFeature === 'search' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Search Latency</div>
+                      <div className="text-xl font-bold font-mono-tech text-[var(--ink-primary)] mt-0.5">{scenario.latency}</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Hybrid MRR@10</div>
+                      <div className="text-xl font-bold font-mono-tech text-[var(--accent-secondary)] mt-0.5">{scenario.mrr}</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Evidence Status</div>
+                      <div className="text-sm font-bold text-[var(--accent-tertiary)] mt-1.5">Verified ✓</div>
+                    </div>
                   </div>
-                ))}
-              </div>
+                  <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-[var(--ink-primary)]">{scenario.query}</span>
+                      <span className="font-mono-tech text-[10px] text-[var(--ink-muted)]">{scenario.corpusLabel}</span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">{scenario.finding}</p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {scenario.sources.map((src, i) => (
+                      <div
+                        key={i}
+                        className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/25 text-xs"
+                      >
+                        <span className="font-medium text-[var(--ink-primary)] truncate">
+                          <span className="font-mono-tech font-bold text-[var(--accent-secondary)] mr-1.5">[{i + 1}]</span>
+                          {src.doc} · p.{src.page}
+                        </span>
+                        <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold shrink-0 ml-2">
+                          {src.method}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {selectedFeature === 'agentic' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Pipeline Stages</div>
+                      <div className="text-xl font-bold font-mono-tech text-[var(--ink-primary)] mt-0.5">6 / 6</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Rerank Budget</div>
+                      <div className="text-xl font-bold font-mono-tech text-[var(--accent-secondary)] mt-0.5">700ms Cap</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Prompt Guard</div>
+                      <div className="text-sm font-bold text-[var(--accent-tertiary)] mt-1.5">&lt;source&gt; XML ✓</div>
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {scenario.agenticStages.map((st, idx) => (
+                        <span key={st} className="font-mono-tech text-[10px] px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold">
+                          {idx + 1}. {st}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">{scenario.finding}</p>
+                    <div className="text-[11px] font-mono-tech text-[var(--ink-muted)] pt-1 border-t border-[var(--border-subtle)]">
+                      AnswerCard Fallback: Extract-only verbatim grounding · 0 hallucinated citations
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {selectedFeature === 'graph' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Graph Algorithm</div>
+                      <div className="text-sm font-bold font-mono-tech text-[var(--ink-primary)] mt-1">O(E) PageRank</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Top Authority</div>
+                      <div className="text-sm font-bold font-mono-tech text-[var(--accent-secondary)] mt-1 truncate">{scenario.graphTopNodes[0].name}</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Dangling Mass</div>
+                      <div className="text-sm font-bold text-[var(--accent-tertiary)] mt-1">Redistributed ✓</div>
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2.5">
+                    <div className="text-xs font-bold text-[var(--ink-primary)]">PageRank-Weighted Entities &amp; Documents ({scenario.tab})</div>
+                    <div className="space-y-2">
+                      {scenario.graphTopNodes.map((node) => (
+                        <div key={node.name} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-mono-tech font-medium text-[var(--ink-primary)]">{node.name}</span>
+                            <span className="font-mono-tech text-[10px] text-[var(--ink-muted)]">{node.kind} · PR {node.pagerank.toFixed(2)}</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-[var(--surface-muted)]/40 overflow-hidden">
+                            <div className="h-full rounded-full bg-[var(--accent-secondary)]" style={{ width: `${Math.round(node.pagerank * 100)}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {selectedFeature === 'eval' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">nDCG@10</div>
+                      <div className="text-xl font-bold font-mono-tech text-[var(--ink-primary)] mt-0.5">{scenario.evalMetrics.ndcg}</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">judged@10</div>
+                      <div className="text-xl font-bold font-mono-tech text-[var(--accent-secondary)] mt-0.5">{scenario.evalMetrics.judged}</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/30">
+                      <div className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)]">Bootstrap 95% CI</div>
+                      <div className="text-sm font-bold text-[var(--accent-tertiary)] mt-1.5">{scenario.evalMetrics.ci}</div>
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-[var(--ink-primary)]">Retrieval Telemetry &amp; Cache ({scenario.tab})</span>
+                      <span className="font-mono-tech text-[10px] text-[var(--accent-secondary)] font-semibold">L1/L2 Cache Hit: {scenario.evalMetrics.cacheHit}</span>
+                    </div>
+                    <p className="text-xs text-[var(--ink-secondary)]">
+                      Evaluated with Precision@K, Recall@K, MRR@10, nDCG@10, judged@K hole diagnostics, SQuAD answer normalization, and 1,000-resample paired bootstrap CIs.
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

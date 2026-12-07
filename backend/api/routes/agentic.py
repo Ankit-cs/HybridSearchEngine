@@ -245,11 +245,19 @@ def stream_agentic_research(
     request: Request,
     q: str = Query(..., min_length=1),
     k: int = Query(5, ge=1, le=20),
+    kb_id: str = Query("default"),
 ):
     from api.routes.documents import get_hub
+    from src.agent.grounding import (
+        build_extract_only_answer_card,
+        format_safe_source_block,
+        truncate_context_to_budget,
+    )
+    from src.query.query_pipeline import QueryUnderstanding
+    from src.storage.knowledge_hub import STOPWORDS, _tokenize
 
     engine = getattr(request.app.state, "engine", None)
-    hub = get_hub()
+    hub = get_hub(kb_id)
 
     def event_generator():
         t_total = time.perf_counter()
@@ -294,9 +302,15 @@ def stream_agentic_research(
             "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
         })
 
-        # 3. Hybrid Retrieval
+        # 3. Hybrid Retrieval (executes all planned sub_questions)
         t0 = time.perf_counter()
-        hub_results = hub.search(q, top_k=k)
+        hub_results: list = []
+        seen_cids: set = set()
+        for sub_q in sub_questions:
+            for item in hub.search(sub_q, top_k=k, enable_rerank=False):
+                if item["doc_id"] not in seen_cids:
+                    seen_cids.add(item["doc_id"])
+                    hub_results.append(item)
         engine_results = []
         if not hub_results and engine is not None:
             try:
@@ -326,23 +340,30 @@ def stream_agentic_research(
             "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
         })
 
-        # 4. Cross-Encoder Reranker
+        # 4. Cross-Encoder Reranker (budget-bounded neural + proper-case alignment)
         t0 = time.perf_counter()
-        reranked = sorted(candidates, key=lambda x: x.get("rerank_score", 0.0), reverse=True)
+        reranked, rerank_tel = hub.reranker.rerank(q, candidates, use_neural=True)
         yield _sse_event({
             "type": "stage",
             "stage": "cross_encoder_reranker",
             "label": "Cross-Encoder Reranker",
             "status": "completed",
-            "detail": f"Reranked {len(reranked)} passages by relevance score.",
+            "detail": f"Reranked {len(reranked)} passages ({rerank_tel.get('mode', 'heuristic')}).",
             "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
         })
 
-        # 5. Evidence Grader (with self-correction retry if weak)
+        # 5. Evidence Grader (PRF + Entity self-correction retry if weak)
         t0 = time.perf_counter()
         top_score = reranked[0]["rerank_score"] if reranked else 0.0
         if len(reranked) < 2 or top_score < 0.25:
-            expanded_q = f"{q} architecture optimization evaluation"
+            prf_terms = QueryUnderstanding.prf_expand_terms(
+                _tokenize(q),
+                [_tokenize(r.get("snippet", "")) for r in reranked[:3]],
+                STOPWORDS,
+                fb_terms=3,
+            )
+            exp_q, _ = QueryUnderstanding.expand_query_terms(q)
+            expanded_q = f"{exp_q} {' '.join(prf_terms)}".strip()
             extra = hub.search(expanded_q, top_k=k)
             seen = {c["doc_id"] for c in reranked}
             for item in extra:
@@ -350,7 +371,7 @@ def stream_agentic_research(
                     reranked.append(item)
                     seen.add(item["doc_id"])
             grade_status = "retried"
-            grade_detail = "Low initial evidence confidence; triggered query expansion and re-retrieval."
+            grade_detail = f"Low initial confidence; triggered PRF/entity expansion ({', '.join(prf_terms) or 'domain'})."
         else:
             grade_status = "completed"
             grade_detail = f"Verified high-confidence evidence (top score {top_score:.2f})."
@@ -363,11 +384,12 @@ def stream_agentic_research(
             "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
         })
 
-        # 6. Answer Synthesizer
+        # 6. Answer Synthesizer (token-budgeted + <source> prompt injection guard)
         t0 = time.perf_counter()
-        top_evidence = reranked[:k]
+        top_evidence = truncate_context_to_budget(reranked[:k], max_tokens=3000)
         citations = []
         context_lines = []
+        injection_warnings = 0
         for idx, item in enumerate(top_evidence, start=1):
             citations.append({
                 "id": idx,
@@ -378,38 +400,47 @@ def stream_agentic_research(
                 "initial_rank": item.get("initial_rank", idx),
                 "rerank_score": item.get("rerank_score", item.get("score", 0.0)),
             })
-            context_lines.append(f"[{idx}] {item.get('source_name', 'Doc')} (p.{item.get('page', 1)}): {item.get('snippet', '')}")
+            safe_block, warn = format_safe_source_block(
+                idx,
+                str(item.get("source_name", "Doc")),
+                int(item.get("page", 1)),
+                str(item.get("snippet", "")),
+            )
+            if warn:
+                injection_warnings += 1
+            context_lines.append(safe_block)
 
-        answer = ""
+        answer_parts = []
+        inference_telemetry = {
+            "ttft_ms": 0.0,
+            "tokens_per_sec": 0.0,
+            "total_tokens": 0,
+            "engine": "local-extractive",
+            "context_tokens_used": sum(len(line.split()) for line in context_lines),
+            "context_token_budget": 3000,
+        }
         if context_lines:
-            try:
-                llm = LLMClient()
-                sys_prompt = (
-                    "You are Docudex, an autonomous private research assistant. "
-                    "Synthesize a clear, accurate answer using ONLY the provided numbered passages, "
-                    "citing sources inline like [1], [2]."
-                )
-                answer = llm.generate(sys_prompt, f"Passages:\n" + "\n\n".join(context_lines) + f"\n\nQuestion: {q}")
-            except Exception:
-                answer = ""
-
-        if not answer or "not configured" in answer.lower() or "error" in answer.lower():
-            if top_evidence:
-                bullets = []
-                for idx, item in enumerate(top_evidence[:3], start=1):
-                    sent = item.get("snippet", "").split(".")[0].strip()
-                    if sent:
-                        bullets.append(f"{sent} [{idx}].")
-                answer = " ".join(bullets) if bullets else "Retrieved relevant passages; inspect Evidence Explorer below."
-            else:
-                answer = "No documents are indexed in the Knowledge Hub yet. Upload PDF/DOCX/TXT/MD files or load sample research papers in the Knowledge Hub tab."
+            llm = LLMClient()
+            sys_prompt = (
+                "You are Docudex, an autonomous private research assistant. "
+                "Synthesize a clear, accurate answer using ONLY the provided numbered passages, "
+                "citing sources inline like [1], [2]."
+            )
+            user_prompt = "Passages:\n" + "\n\n".join(context_lines) + f"\n\nQuestion: {q}"
+            for tok, tel in llm.stream_generate(sys_prompt, user_prompt):
+                answer_parts.append(tok)
+                inference_telemetry.update(tel)
+                yield _sse_event({"type": "token", "token": tok, "telemetry": inference_telemetry})
+            answer = "".join(answer_parts).strip()
+        else:
+            answer = "No documents are indexed in the Knowledge Hub yet. Upload PDF/DOCX/TXT/MD files in the Knowledge Hub tab."
 
         yield _sse_event({
             "type": "stage",
             "stage": "answer_synthesizer",
             "label": "Answer Synthesizer",
             "status": "completed",
-            "detail": f"Generated source-grounded answer with {len(citations)} citation(s).",
+            "detail": f"Streamed {inference_telemetry['total_tokens']} tokens (TTFT {inference_telemetry['ttft_ms']}ms).",
             "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
         })
 
@@ -427,16 +458,20 @@ def stream_agentic_research(
                     "score": item.get("rerank_score", item.get("score", 0.0)),
                 })
 
-        # Citation Verification, Contradiction Detection, Research Gaps & Table Matches
-        citation_verification, contradictions = hub.verify_citations_and_contradictions(citations)
+        # Citation Verification, Contradiction Detection, AnswerCard, Research Gaps & Table Matches
+        citation_verification, contradictions = hub.verify_citations_and_contradictions(citations, answer=answer)
+        answer_card = build_extract_only_answer_card(q, top_evidence)
         research_gaps = hub.find_research_gaps(citations)
         matched_tables = hub.search_tables(q, limit=3)
 
         yield _sse_event({
             "type": "result",
             "query": q,
+            "kb_id": kb_id,
             "query_type": query_type,
             "answer": answer,
+            "answer_card": answer_card,
+            "injection_warnings": injection_warnings,
             "citations": citations,
             "results": top_evidence,
             "comparison_matrix": comparison_matrix,
@@ -444,6 +479,7 @@ def stream_agentic_research(
             "contradictions": contradictions,
             "research_gaps": research_gaps,
             "tables": matched_tables,
+            "inference_telemetry": inference_telemetry,
             "took_ms": round((time.perf_counter() - t_total) * 1000, 2),
         })
 

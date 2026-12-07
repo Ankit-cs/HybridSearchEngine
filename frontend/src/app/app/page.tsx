@@ -13,6 +13,7 @@ import type {
   ContradictionItem,
   EvalMetricsResponse,
   ExtractedTable,
+  InferenceTelemetry,
   KnowledgeDocument,
   KnowledgeStats,
   ProfileData,
@@ -64,11 +65,52 @@ export default function HomePage() {
   const [feedbackSent, setFeedbackSent] = useState<Record<string, 'up' | 'down'>>({});
   const [highlightedIdx, setHighlightedIdx] = useState<number | null>(null);
   const [previewDoc, setPreviewDoc] = useState<{
+    doc_id?: string | number;
     title: string;
     page?: number;
     content: string;
     method?: string;
   } | null>(null);
+  const [relatedDocs, setRelatedDocs] = useState<SearchResult[]>([]);
+  const [loadingRelated, setLoadingRelated] = useState<boolean>(false);
+
+  const [filterCategory, setFilterCategory] = useState<string>('all');
+  const [filterFileType, setFilterFileType] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<string>('relevance');
+  const [retrievalMode, setRetrievalMode] = useState<string>('hybrid');
+  const [fusionMode, setFusionMode] = useState<string>('rrf');
+  const [responseLang, setResponseLang] = useState<string>('en');
+  const [translating, setTranslating] = useState<boolean>(false);
+  const [translatedTexts, setTranslatedTexts] = useState<Record<string, string>>({});
+  const [compareAllModes, setCompareAllModes] = useState<boolean>(false);
+  const [compareLoading, setCompareLoading] = useState<boolean>(false);
+  const [compareResults, setCompareResults] = useState<{
+    bm25: { results: SearchResult[]; took_ms: number | null };
+    semantic: { results: SearchResult[]; took_ms: number | null };
+    hybrid: { results: SearchResult[]; took_ms: number | null };
+  } | null>(null);
+  const [expandedCompareKey, setExpandedCompareKey] = useState<string | null>(null);
+  const [inspectedCompareItem, setInspectedCompareItem] = useState<{
+    modeLabel: string;
+    rank: number;
+    item: SearchResult;
+  } | null>(null);
+  const [searchPage, setSearchPage] = useState<number>(1);
+  const [totalPages, setTotalPages] = useState<number>(1);
+  const [totalResults, setTotalResults] = useState<number>(0);
+  const [dynamicSuggestions, setDynamicSuggestions] = useState<string[]>([]);
+  const [corpusAnalytics, setCorpusAnalytics] = useState<{
+    by_file_type?: Record<string, number>;
+    by_category?: Record<string, number>;
+    avg_chunks_per_doc?: number;
+    top_keywords?: { term: string; doc_freq: number }[];
+    faiss_ready?: boolean;
+  } | null>(null);
+  const [poolTemplate, setPoolTemplate] = useState<{
+    rows_count: number;
+    csv: string;
+  } | null>(null);
+  const [loadingPool, setLoadingPool] = useState<boolean>(false);
 
   const [agentQuery, setAgentQuery] = useState<string>('');
   const [agentRunning, setAgentRunning] = useState<boolean>(false);
@@ -80,6 +122,7 @@ export default function HomePage() {
   const [agentContradictions, setAgentContradictions] = useState<ContradictionItem[]>([]);
   const [agentGaps, setAgentGaps] = useState<ResearchGapItem[]>([]);
   const [agentTables, setAgentTables] = useState<ExtractedTable[]>([]);
+  const [agentTelemetry, setAgentTelemetry] = useState<InferenceTelemetry | null>(null);
   const [agentTookMs, setAgentTookMs] = useState<number | null>(null);
 
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
@@ -159,9 +202,109 @@ export default function HomePage() {
     }
   };
 
-  const executeSearch = async (searchQuery: string) => {
+  const translateResponses = async (targetLang: string) => {
+    setResponseLang(targetLang);
+    if (targetLang === 'en') {
+      setTranslatedTexts({});
+      return;
+    }
+    const pool: string[] = [];
+    if (aiSummary?.answer) pool.push(aiSummary.answer);
+    if (agentAnswer) pool.push(agentAnswer);
+    for (const r of results) {
+      if (r.snippet) pool.push(r.snippet);
+    }
+    if (compareResults) {
+      for (const col of [compareResults.bm25, compareResults.semantic, compareResults.hybrid]) {
+        for (const item of col.results.slice(0, 4)) {
+          if (item.snippet) pool.push(item.snippet);
+        }
+      }
+    }
+    const uniquePool = Array.from(new Set(pool)).slice(0, 25);
+    if (uniquePool.length === 0) return;
+
+    setTranslating(true);
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/v1/search/translate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts: uniquePool, target_lang: targetLang }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const nextMap: Record<string, string> = {};
+        uniquePool.forEach((orig, idx) => {
+          if (data.translations?.[idx]) {
+            nextMap[orig] = data.translations[idx];
+          }
+        });
+        setTranslatedTexts(nextMap);
+      }
+    } catch (err) {
+      console.error('Translation error:', err);
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const tText = (orig?: string) => {
+    if (!orig) return '';
+    if (responseLang === 'en') return orig;
+    return translatedTexts[orig] || orig;
+  };
+
+  const executeComparison = async (searchQuery: string) => {
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
+    setQuery(trimmed);
+    setActiveModule('search');
+    setCompareLoading(true);
+    setError('');
+    try {
+      const fetchOne = async (mode: 'bm25' | 'semantic' | 'hybrid') => {
+        const qs = new URLSearchParams({
+          q: trimmed,
+          k: String(k),
+          category: filterCategory,
+          file_type: filterFileType,
+          sort_by: sortBy,
+          retrieval_mode: mode,
+          fusion_mode: fusionMode,
+          page: '1',
+          page_size: '5',
+        });
+        const resp = await fetch(`${API_BASE_URL}/api/v1/search?${qs.toString()}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        return {
+          results: (data.results || []) as SearchResult[],
+          took_ms: typeof data.took_ms === 'number' ? data.took_ms : null,
+        };
+      };
+      const [bm25, semantic, hybrid] = await Promise.all([
+        fetchOne('bm25'),
+        fetchOne('semantic'),
+        fetchOne('hybrid'),
+      ]);
+      setCompareResults({ bm25, semantic, hybrid });
+    } catch (err) {
+      console.error('Comparison error:', err);
+      setError('Failed to run 3-mode comparison against http://localhost:8000.');
+    } finally {
+      setCompareLoading(false);
+    }
+  };
+
+  const executeSearch = async (searchQuery: string, modeOverride?: string) => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+
+    const activeMode = modeOverride ?? retrievalMode;
+    if (compareAllModes && !modeOverride) {
+      await executeComparison(trimmed);
+      return;
+    }
 
     setQuery(trimmed);
     setActiveModule('search');
@@ -198,14 +341,26 @@ export default function HomePage() {
 
     try {
       const endpoint = explainMode ? '/api/v1/search/explain' : '/api/v1/search';
-      const response = await fetch(
-        `${API_BASE_URL}${endpoint}?q=${encodeURIComponent(trimmed)}&k=${k}&profile=true`
-      );
+      const qs = new URLSearchParams({
+        q: trimmed,
+        k: String(k),
+        profile: 'true',
+        category: filterCategory,
+        file_type: filterFileType,
+        sort_by: sortBy,
+        retrieval_mode: activeMode,
+        fusion_mode: fusionMode,
+        page: String(searchPage),
+        page_size: '5',
+      });
+      const response = await fetch(`${API_BASE_URL}${endpoint}?${qs.toString()}`);
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
       const data = await response.json();
       setResults(data.results || []);
+      setTotalPages(data.total_pages || 1);
+      setTotalResults(data.total_results ?? (data.results?.length || 0));
       const took = typeof data.took_ms === 'number' ? data.took_ms : null;
       setSearchTime(took);
       setProfileData(data.profile_data || null);
@@ -239,6 +394,7 @@ export default function HomePage() {
     setAgentContradictions([]);
     setAgentGaps([]);
     setAgentTables([]);
+    setAgentTelemetry(null);
     setAgentTookMs(null);
     setError('');
 
@@ -261,6 +417,9 @@ export default function HomePage() {
               sub_questions: payload.sub_questions,
             },
           ]);
+        } else if (payload.type === 'token') {
+          setAgentAnswer((prev) => prev + (payload.token || ''));
+          if (payload.telemetry) setAgentTelemetry(payload.telemetry);
         } else if (payload.type === 'result') {
           setAgentAnswer(payload.answer || '');
           setAgentCitations(payload.citations || []);
@@ -269,6 +428,7 @@ export default function HomePage() {
           setAgentContradictions(payload.contradictions || []);
           setAgentGaps(payload.research_gaps || []);
           setAgentTables(payload.tables || []);
+          if (payload.inference_telemetry) setAgentTelemetry(payload.inference_telemetry);
           setAgentTookMs(typeof payload.took_ms === 'number' ? payload.took_ms : null);
           recordHistory(trimmed, 'agentic', payload.took_ms ?? null);
           setAgentRunning(false);
@@ -576,22 +736,136 @@ export default function HomePage() {
               </form>
 
               <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-3 border-t border-[#DED7D2]">
-                <label
-                  htmlFor="explain-mode"
-                  className="inline-flex items-center gap-2 text-xs text-[#52525B] cursor-pointer select-none"
-                >
-                  <input
-                    type="checkbox"
-                    id="explain-mode"
-                    checked={explainMode}
-                    onChange={(e) => setExplainMode(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded border-[#27272A] accent-[#8C3B4A]"
-                  />
-                  <span>Evidence Explorer Mode</span>
-                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label
+                    htmlFor="explain-mode"
+                    className="inline-flex items-center gap-2 text-xs text-[#52525B] cursor-pointer select-none"
+                  >
+                    <input
+                      type="checkbox"
+                      id="explain-mode"
+                      checked={explainMode}
+                      onChange={(e) => setExplainMode(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-[#27272A] accent-[#8C3B4A]"
+                    />
+                    <span>Evidence Explorer Mode</span>
+                  </label>
+
+                  <select
+                    aria-label="Filter by category"
+                    value={filterCategory}
+                    onChange={(e) => setFilterCategory(e.target.value)}
+                    className="editorial-input rounded-lg px-2.5 py-1 text-[11px] font-mono-tech text-[#18181B]"
+                  >
+                    <option value="all">All Categories</option>
+                    <option value="Private Docs">Private Docs</option>
+                    <option value="Research">Research</option>
+                    <option value="Engineering">Engineering</option>
+                  </select>
+
+                  <select
+                    aria-label="Filter by file type"
+                    value={filterFileType}
+                    onChange={(e) => setFilterFileType(e.target.value)}
+                    className="editorial-input rounded-lg px-2.5 py-1 text-[11px] font-mono-tech text-[#18181B]"
+                  >
+                    <option value="all">All Types</option>
+                    <option value=".pdf">PDF</option>
+                    <option value=".docx">DOCX</option>
+                    <option value=".txt">TXT</option>
+                    <option value=".md">Markdown</option>
+                  </select>
+
+                  <select
+                    aria-label="Sort results"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                    className="editorial-input rounded-lg px-2.5 py-1 text-[11px] font-mono-tech text-[#18181B]"
+                  >
+                    <option value="relevance">Sort: Relevance</option>
+                    <option value="title">Sort: Title</option>
+                    <option value="page">Sort: Page</option>
+                  </select>
+
+                  <div className="inline-flex items-center rounded-lg border border-[var(--border-ink)]/20 bg-[var(--surface-muted)]/40 p-0.5">
+                    {[
+                      { id: 'bm25', label: 'Keyword (BM25)' },
+                      { id: 'semantic', label: 'Semantic' },
+                      { id: 'hybrid', label: 'Hybrid' },
+                    ].map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setCompareAllModes(false);
+                          setRetrievalMode(m.id);
+                          if (query.trim()) {
+                            void executeSearch(query, m.id);
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-mono-tech font-semibold transition-all cursor-pointer ${
+                          !compareAllModes && retrievalMode === m.id
+                            ? 'bg-[var(--accent-primary)] text-[var(--accent-primary-text)] shadow-xs'
+                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCompareAllModes(true);
+                        if (query.trim()) {
+                          void executeComparison(query);
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono-tech font-semibold transition-all cursor-pointer ${
+                        compareAllModes
+                          ? 'bg-[var(--accent-secondary)] text-white shadow-xs'
+                          : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      Compare All 3
+                    </button>
+                  </div>
+
+                  <select
+                    aria-label="Fusion mode"
+                    value={fusionMode}
+                    onChange={(e) => setFusionMode(e.target.value)}
+                    className="editorial-input rounded-lg px-2.5 py-1 text-[11px] font-mono-tech text-[#18181B]"
+                  >
+                    <option value="rrf">Fusion: RRF</option>
+                    <option value="dbsf">Fusion: DBSF</option>
+                    <option value="score_space">Fusion: Score-Space</option>
+                  </select>
+
+                  <select
+                    aria-label="Translate response language"
+                    value={responseLang}
+                    onChange={(e) => void translateResponses(e.target.value)}
+                    className="editorial-input rounded-lg px-2.5 py-1 text-[11px] font-mono-tech text-[#18181B]"
+                  >
+                    <option value="en">Lang: English (Original)</option>
+                    <option value="hi">Translate: Hindi (हिंदी)</option>
+                    <option value="mr">Translate: Marathi (मराठी)</option>
+                    <option value="es">Translate: Spanish</option>
+                    <option value="fr">Translate: French</option>
+                    <option value="de">Translate: German</option>
+                    <option value="ja">Translate: Japanese</option>
+                    <option value="zh-CN">Translate: Chinese</option>
+                    <option value="ar">Translate: Arabic</option>
+                  </select>
+                  {translating && (
+                    <span className="font-mono-tech text-[10px] text-[var(--accent-secondary)] font-semibold">
+                      Translating...
+                    </span>
+                  )}
+                </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {SUGGESTED_QUERIES.map((sq) => (
+                  {(dynamicSuggestions.length > 0 ? dynamicSuggestions : SUGGESTED_QUERIES).map((sq) => (
                     <button
                       key={sq}
                       type="button"
@@ -660,7 +934,7 @@ export default function HomePage() {
                       </div>
                     ) : (
                       <div className="text-sm text-[var(--ink-primary)] leading-relaxed">
-                        {aiSummary?.answer?.split(/(\[\d+\])/g).map((part, idx) => {
+                        {tText(aiSummary?.answer)?.split(/(\[\d+\])/g).map((part, idx) => {
                           const match = part.match(/\[(\d+)\]/);
                           if (match) {
                             const citNum = Number(match[1]) - 1;
@@ -682,7 +956,224 @@ export default function HomePage() {
                   </div>
                 )}
 
-                {!loading &&
+                {compareAllModes && (
+                  <div className="space-y-4">
+                    <div className="editorial-card p-4 bg-[var(--accent-soft)]/35 border-[var(--border-ink)]/20">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-mono-tech text-[11px] font-bold uppercase tracking-wider text-[var(--accent-secondary)]">
+                            3-Mode Retrieval Comparison · Why Hybrid Search Matters
+                          </div>
+                          <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                            Keyword (BM25) catches exact terms &amp; acronyms, Semantic catches conceptual paraphrases, and Hybrid (Weighted RRF + Cross-Encoder) fuses both while filtering drift.
+                          </p>
+                        </div>
+                        {compareLoading && (
+                          <span className="font-mono-tech text-[11px] font-semibold text-[var(--ink-primary)]">
+                            Running all 3 modes...
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {compareResults && !compareLoading && (
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                        {[
+                          {
+                            key: 'bm25',
+                            title: '1. Keyword-Based (BM25)',
+                            subtitle: 'Exact lexical match · misses paraphrases',
+                            data: compareResults.bm25,
+                            badgeClass: 'bg-amber-100 text-amber-900',
+                          },
+                          {
+                            key: 'semantic',
+                            title: '2. Semantic-Based (Vector)',
+                            subtitle: 'Dense meaning · can miss exact IDs/terms',
+                            data: compareResults.semantic,
+                            badgeClass: 'bg-sky-100 text-sky-900',
+                          },
+                          {
+                            key: 'hybrid',
+                            title: '3. Hybrid Search (RRF + Rerank)',
+                            subtitle: 'Best of both · rank-fused & reranked',
+                            data: compareResults.hybrid,
+                            badgeClass: 'bg-emerald-100 text-emerald-900',
+                          },
+                        ].map((col) => (
+                          <div key={col.key} className="editorial-card p-4 space-y-3 flex flex-col">
+                            <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+                              <div>
+                                <div className="text-xs font-bold text-[var(--ink-primary)]">{col.title}</div>
+                                <div className="text-[11px] text-[var(--ink-muted)]">{col.subtitle}</div>
+                              </div>
+                              <span className={`font-mono-tech text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 ${col.badgeClass}`}>
+                                {col.data.took_ms !== null ? `${col.data.took_ms}ms` : '—'}
+                              </span>
+                            </div>
+
+                            {col.data.results.length === 0 ? (
+                              <div className="text-xs text-[var(--ink-muted)] py-6 text-center">
+                                No results returned by this mode.
+                              </div>
+                            ) : (
+                              <div className="space-y-2.5">
+                                {col.data.results.slice(0, 4).map((item, idx) => {
+                                  const cardKey = `${col.key}-${item.doc_id}-${idx}`;
+                                  const isExpanded = expandedCompareKey === cardKey;
+                                  return (
+                                    <div
+                                      key={cardKey}
+                                      className={`p-3 rounded-xl border transition-all space-y-1.5 ${
+                                        isExpanded
+                                          ? 'border-[var(--accent-secondary)] bg-white shadow-xs'
+                                          : 'border-[var(--border-subtle)] bg-[var(--surface-muted)]/25 hover:border-[var(--border-ink)]/30'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-semibold text-[var(--ink-primary)] truncate" title={item.title}>
+                                          #{idx + 1} {item.title}
+                                        </span>
+                                        <span className="font-mono-tech text-[10px] font-bold text-[var(--accent-secondary)] shrink-0">
+                                          {Number(item.score ?? 0).toFixed(2)}
+                                        </span>
+                                      </div>
+                                      <p
+                                        className={`text-[11px] text-[var(--ink-secondary)] leading-relaxed ${
+                                          isExpanded ? '' : 'line-clamp-3'
+                                        }`}
+                                      >
+                                        {tText(item.snippet)}
+                                      </p>
+                                      {isExpanded && item.expanded_context && (
+                                        <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] text-[var(--ink-muted)] space-y-1">
+                                          <div className="font-mono-tech text-[10px] uppercase font-semibold text-[var(--ink-primary)]">
+                                            Adjacent Context
+                                          </div>
+                                          <p className="leading-relaxed whitespace-pre-line">{item.expanded_context}</p>
+                                        </div>
+                                      )}
+                                      {isExpanded && item.components && (
+                                        <div className="flex flex-wrap gap-2 pt-1 text-[10px] font-mono-tech text-[var(--ink-muted)]">
+                                          <span>BM25: {(item.components.bm25 ?? 0).toFixed(2)}</span>
+                                          <span>Sem: {(item.components.semantic ?? 0).toFixed(2)}</span>
+                                          <span>Graph: {(item.components.graph ?? 0).toFixed(2)}</span>
+                                        </div>
+                                      )}
+                                      <div className="flex items-center justify-between pt-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => setExpandedCompareKey(isExpanded ? null : cardKey)}
+                                          className="text-[10px] font-mono-tech font-semibold text-[var(--accent-secondary)] hover:underline cursor-pointer"
+                                        >
+                                          {isExpanded ? 'Collapse ▲' : 'Expand ▼'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setInspectedCompareItem({
+                                              modeLabel: col.title,
+                                              rank: idx + 1,
+                                              item,
+                                            })
+                                          }
+                                          className="text-[10px] font-mono-tech font-semibold text-[var(--ink-primary)] hover:underline cursor-pointer"
+                                        >
+                                          Full View ↗
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {compareResults && !compareLoading && inspectedCompareItem && (
+                      <div
+                        className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+                        onClick={() => setInspectedCompareItem(null)}
+                      >
+                        <div
+                          className="editorial-card max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 bg-[var(--surface-paper)] space-y-4 shadow-xl"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+                            <div>
+                              <div className="font-mono-tech text-[10px] uppercase font-bold text-[var(--accent-secondary)]">
+                                {inspectedCompareItem.modeLabel} · Rank #{inspectedCompareItem.rank}
+                              </div>
+                              <h3 className="text-base font-bold text-[var(--ink-primary)] mt-0.5">
+                                {inspectedCompareItem.item.title}
+                              </h3>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setInspectedCompareItem(null)}
+                              className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs font-mono-tech text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                            >
+                              Close ✕
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2 text-[11px] font-mono-tech">
+                            <span className="px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold">
+                              Score: {Number(inspectedCompareItem.item.score ?? 0).toFixed(4)}
+                            </span>
+                            {inspectedCompareItem.item.retrieval_method && (
+                              <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
+                                Method: {inspectedCompareItem.item.retrieval_method}
+                              </span>
+                            )}
+                            {inspectedCompareItem.item.components && (
+                              <>
+                                <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
+                                  BM25: {(inspectedCompareItem.item.components.bm25 ?? 0).toFixed(2)}
+                                </span>
+                                <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
+                                  Semantic: {(inspectedCompareItem.item.components.semantic ?? 0).toFixed(2)}
+                                </span>
+                                <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
+                                  Graph: {(inspectedCompareItem.item.components.graph ?? 0).toFixed(2)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          {inspectedCompareItem.item.rank_explanation && (
+                            <div className="text-xs text-[var(--ink-muted)] italic">
+                              {inspectedCompareItem.item.rank_explanation}
+                            </div>
+                          )}
+
+                          <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2">
+                            <div className="font-mono-tech text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
+                              Full Matched Passage
+                            </div>
+                            <p className="text-sm text-[var(--ink-primary)] leading-relaxed whitespace-pre-line">
+                              {inspectedCompareItem.item.snippet}
+                            </p>
+                          </div>
+
+                          {inspectedCompareItem.item.expanded_context && (
+                            <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/25 space-y-2">
+                              <div className="font-mono-tech text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
+                                Adjacent Context
+                              </div>
+                              <p className="text-xs text-[var(--ink-secondary)] leading-relaxed whitespace-pre-line">
+                                {inspectedCompareItem.item.expanded_context}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!compareAllModes && !loading &&
                   results.map((r, i) => (
                     <article
                       key={`${r.doc_id}-${i}`}
@@ -720,7 +1211,7 @@ export default function HomePage() {
                       </div>
 
                       <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
-                        {r.snippet || 'No snippet available.'}
+                        {tText(r.snippet) || 'No snippet available.'}
                       </p>
 
                       {r.rank_explanation && (
@@ -838,7 +1329,7 @@ export default function HomePage() {
                             <div className="flex justify-between text-[11px] mb-1">
                               <span className="font-semibold text-[var(--ink-primary)]">Semantic</span>
                               <span className="font-mono-tech text-[var(--ink-secondary)]">
-                                {r.components.semantic.toFixed(2)}
+                                {(r.components.semantic ?? 0).toFixed(2)}
                               </span>
                             </div>
                             <div className="w-full bg-[var(--border-subtle)]/60 rounded-full h-1.5">
@@ -846,7 +1337,7 @@ export default function HomePage() {
                                 className="h-1.5 rounded-full"
                                 style={{
                                   backgroundColor: 'var(--accent-secondary)',
-                                  width: `${Math.min(100, Math.max(0, r.components.semantic * 100))}%`,
+                                  width: `${Math.min(100, Math.max(0, (r.components.semantic ?? 0) * 100))}%`,
                                 }}
                               />
                             </div>
@@ -855,7 +1346,7 @@ export default function HomePage() {
                             <div className="flex justify-between text-[11px] mb-1">
                               <span className="font-semibold text-[var(--ink-primary)]">Graph</span>
                               <span className="font-mono-tech text-[var(--ink-secondary)]">
-                                {r.components.graph.toFixed(2)}
+                                {(r.components.graph ?? 0).toFixed(2)}
                               </span>
                             </div>
                             <div className="w-full bg-[var(--border-subtle)]/60 rounded-full h-1.5">
@@ -863,7 +1354,7 @@ export default function HomePage() {
                                 className="h-1.5 rounded-full"
                                 style={{
                                   backgroundColor: 'var(--accent-primary)',
-                                  width: `${Math.min(100, Math.max(0, r.components.graph * 100))}%`,
+                                  width: `${Math.min(100, Math.max(0, (r.components.graph ?? 0) * 100))}%`,
                                 }}
                               />
                             </div>
@@ -872,6 +1363,40 @@ export default function HomePage() {
                       )}
                     </article>
                   ))}
+
+                  {results.length > 0 && totalPages > 1 && (
+                    <div className="flex items-center justify-between pt-2">
+                      <span className="font-mono-tech text-[11px] text-[#71717A]">
+                        Page {searchPage} of {totalPages} ({totalResults} results)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={searchPage <= 1 || loading}
+                          onClick={() => {
+                            const prev = Math.max(1, searchPage - 1);
+                            setSearchPage(prev);
+                            void executeSearch(lastQuery || query);
+                          }}
+                          className="editorial-btn-secondary px-3 py-1.5 rounded-lg text-xs font-mono-tech disabled:opacity-40 cursor-pointer"
+                        >
+                          Prev
+                        </button>
+                        <button
+                          type="button"
+                          disabled={searchPage >= totalPages || loading}
+                          onClick={() => {
+                            const next = Math.min(totalPages, searchPage + 1);
+                            setSearchPage(next);
+                            void executeSearch(lastQuery || query);
+                          }}
+                          className="editorial-btn-secondary px-3 py-1.5 rounded-lg text-xs font-mono-tech disabled:opacity-40 cursor-pointer"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
               </div>
 
               <div className="space-y-5">
@@ -1045,13 +1570,36 @@ export default function HomePage() {
                     <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-secondary)]">
                       Grounded Local Report
                     </div>
-                    {agentVerification.length > 0 && (
-                      <span className="font-mono-tech text-[10px] px-2.5 py-0.5 rounded-full bg-[var(--accent-tertiary-soft)] text-[var(--accent-tertiary)] font-semibold">
-                        {agentVerification.filter((v) => v.verified).length}/{agentVerification.length} Citations Verified
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {agentTelemetry && (
+                        <span className="font-mono-tech text-[10px] px-2.5 py-0.5 rounded-full bg-[var(--surface-muted)] border border-[var(--border-subtle)] text-[var(--ink-primary)]">
+                          TTFT {agentTelemetry.ttft_ms}ms · {agentTelemetry.tokens_per_sec} tok/s · Ctx {agentTelemetry.context_tokens_used}/{agentTelemetry.context_token_budget}
+                        </span>
+                      )}
+                      {agentVerification.length > 0 && (
+                        <span className="font-mono-tech text-[10px] px-2.5 py-0.5 rounded-full bg-[var(--accent-tertiary-soft)] text-[var(--accent-tertiary)] font-semibold">
+                          {agentVerification.filter((v) => v.verified).length}/{agentVerification.length} Citations Verified
+                        </span>
+                      )}
+                      <select
+                        aria-label="Translate agentic report"
+                        value={responseLang}
+                        onChange={(e) => void translateResponses(e.target.value)}
+                        className="editorial-input rounded-lg px-2 py-0.5 text-[10px] font-mono-tech text-[#18181B]"
+                      >
+                        <option value="en">Lang: English</option>
+                        <option value="hi">Hindi</option>
+                        <option value="mr">Marathi</option>
+                        <option value="es">Spanish</option>
+                        <option value="fr">French</option>
+                        <option value="de">German</option>
+                        <option value="ja">Japanese</option>
+                        <option value="zh-CN">Chinese</option>
+                        <option value="ar">Arabic</option>
+                      </select>
+                    </div>
                   </div>
-                  <p className="text-sm text-[var(--ink-primary)] leading-relaxed mb-4">{agentAnswer}</p>
+                  <p className="text-sm text-[var(--ink-primary)] leading-relaxed mb-4">{tText(agentAnswer)}</p>
 
                   {agentContradictions.length > 0 && (
                     <div className="mb-4 p-3.5 rounded-xl bg-[var(--accent-tertiary-soft)] border border-[var(--accent-tertiary)]/40 text-xs space-y-1">
@@ -1383,6 +1931,70 @@ export default function HomePage() {
                           <p className="text-[11px] text-[var(--ink-secondary)]">{ds.task}</p>
                         </div>
                       ))}
+                    </div>
+                  </div>
+                )}
+
+                {evalData.metrics.inference_benchmark && (
+                  <div className="editorial-card overflow-hidden">
+                    <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[#FDFCFB] font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                      Inference Engineering · ONNX INT8 vs PyTorch FP32
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs font-mono-tech">
+                        <thead className="bg-[var(--surface-muted)]/40 border-b border-[var(--border-subtle)]">
+                          <tr>
+                            <th className="px-4 py-2.5 font-semibold">Runtime</th>
+                            <th className="px-4 py-2.5 font-semibold">RAM</th>
+                            <th className="px-4 py-2.5 font-semibold">Cold-Start</th>
+                            <th className="px-4 py-2.5 font-semibold">P50</th>
+                            <th className="px-4 py-2.5 font-semibold">P95</th>
+                            <th className="px-4 py-2.5 font-semibold">P99</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-subtle)]">
+                          {evalData.metrics.inference_benchmark.map((row) => (
+                            <tr key={row.runtime}>
+                              <td className="px-4 py-2.5 font-semibold text-[var(--ink-primary)]">{row.runtime}</td>
+                              <td className="px-4 py-2.5 text-[var(--accent-secondary)]">{row.ram_mb} MB</td>
+                              <td className="px-4 py-2.5">{row.cold_start_ms}ms</td>
+                              <td className="px-4 py-2.5">{row.p50_ms}ms</td>
+                              <td className="px-4 py-2.5">{row.p95_ms}ms</td>
+                              <td className="px-4 py-2.5 font-bold text-[var(--accent-tertiary)]">{row.p99_ms}ms</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {evalData.metrics.faiss_quantization_lab && (
+                  <div className="editorial-card overflow-hidden">
+                    <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[#FDFCFB] font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                      FAISS Index Quantization Tradeoff Lab
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs font-mono-tech">
+                        <thead className="bg-[var(--surface-muted)]/40 border-b border-[var(--border-subtle)]">
+                          <tr>
+                            <th className="px-4 py-2.5 font-semibold">Index Type</th>
+                            <th className="px-4 py-2.5 font-semibold">Size</th>
+                            <th className="px-4 py-2.5 font-semibold">Recall@10</th>
+                            <th className="px-4 py-2.5 font-semibold">Query Latency</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-subtle)]">
+                          {evalData.metrics.faiss_quantization_lab.map((row) => (
+                            <tr key={row.index_type}>
+                              <td className="px-4 py-2.5 font-semibold text-[var(--ink-primary)]">{row.index_type}</td>
+                              <td className="px-4 py-2.5">{row.size_mb} MB</td>
+                              <td className="px-4 py-2.5 text-[var(--accent-secondary)] font-semibold">{row.recall_at_10}</td>
+                              <td className="px-4 py-2.5 text-[var(--accent-tertiary)] font-bold">{row.latency_ms}ms</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 )}

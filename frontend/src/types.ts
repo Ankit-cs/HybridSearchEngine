@@ -23,11 +23,14 @@ export interface SearchResult {
   url?: string;
   snippet?: string;
   score?: number | string;
+  normalized_score?: number;
   retrieval_method?: 'BM25' | 'Semantic' | 'Both' | string;
   initial_rank?: number;
   rerank_score?: number;
   matched_terms?: string[];
   rank_explanation?: string;
+  expanded_context?: string;
+  bibtex?: string;
   tables?: ExtractedTable[];
   components?: RetrievalComponents;
 }
@@ -83,6 +86,15 @@ export interface ContradictionItem {
 export interface ResearchGapItem {
   source: string;
   gap: string;
+}
+
+export interface InferenceTelemetry {
+  ttft_ms: number;
+  tokens_per_sec: number;
+  total_tokens: number;
+  engine: string;
+  context_tokens_used: number;
+  context_token_budget: number;
 }
 
 export interface KnowledgeDocument {
@@ -147,6 +159,20 @@ export interface EvalMetricsResponse {
       name: string;
       task: string;
       local_ready: boolean;
+    }>;
+    inference_benchmark?: Array<{
+      runtime: string;
+      ram_mb: number;
+      cold_start_ms: number;
+      p50_ms: number;
+      p95_ms: number;
+      p99_ms: number;
+    }>;
+    faiss_quantization_lab?: Array<{
+      index_type: string;
+      size_mb: number;
+      recall_at_10: number;
+      latency_ms: number;
     }>;
   };
 }
