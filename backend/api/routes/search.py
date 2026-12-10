@@ -163,6 +163,7 @@ def search_telemetry(kb_id: str = Query("default")):
         "telemetry": hub.telemetry.get_summary(),
         "embed_circuit": hub.embed_circuit.status(),
         "vector_index_type": hub.vector_index.index_type,
+        "translation_ready": "facebook/nllb-200-distilled-600M" in _LOCAL_MT_CACHE,
         "last_search_profile": hub.last_search_profile,
     }
 
@@ -472,6 +473,7 @@ import threading
 
 _LOCAL_MT_CACHE: dict[str, Any] = {}
 _LOCAL_MT_LOCK = threading.Lock()
+_TRANSLATION_CACHE: dict[tuple[str, str], str] = {}
 
 _NLLB_LANG_CODES = {
     "hi": "hin_Deva",
@@ -491,11 +493,19 @@ def _get_nllb_model() -> tuple[Any, Any] | None:
         if nllb_name in _LOCAL_MT_CACHE:
             return _LOCAL_MT_CACHE[nllb_name]
         try:
+            import torch
             from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
             tok = AutoTokenizer.from_pretrained(nllb_name, local_files_only=True)
             mod = AutoModelForSeq2SeqLM.from_pretrained(nllb_name, local_files_only=True)
             mod.eval()
+            # Apply PyTorch dynamic int8 quantization for 2-3x faster CPU inference
+            try:
+                mod = torch.ao.quantization.quantize_dynamic(
+                    mod, {torch.nn.Linear}, dtype=torch.qint8
+                )
+            except Exception:
+                pass
             _LOCAL_MT_CACHE[nllb_name] = (tok, mod)
             return tok, mod
         except Exception:
@@ -511,21 +521,38 @@ def _translate_batch_nllb(texts: list[str], target_lang: str) -> tuple[list[str]
         return None
     tok, mod = loaded
     bos_id = tok.convert_tokens_to_ids(nllb_code)
-    out: list[str] = []
-    # Process in small batches with greedy decoding (num_beams=1) for fast CPU inference
-    with _LOCAL_MT_LOCK:
-        for i in range(0, len(texts), 6):
-            batch = [t.strip()[:600] or " " for t in texts[i : i + 6]]
-            inputs = tok(batch, return_tensors="pt", padding=True, truncation=True, max_length=256)
-            outputs = mod.generate(
-                **inputs,
-                forced_bos_token_id=bos_id,
-                max_new_tokens=220,
-                num_beams=1,
-            )
-            decoded = tok.batch_decode(outputs, skip_special_tokens=True)
-            out.extend(d.strip() for d in decoded)
-    return out, f"local-nllb:{nllb_code}"
+
+    results: list[str] = [""] * len(texts)
+    missing_indices: list[int] = []
+    for idx, t in enumerate(texts):
+        key = (t.strip()[:350], target_lang)
+        if key in _TRANSLATION_CACHE:
+            results[idx] = _TRANSLATION_CACHE[key]
+        else:
+            missing_indices.append(idx)
+
+    if missing_indices:
+        import torch
+
+        with _LOCAL_MT_LOCK, torch.inference_mode():
+            for start in range(0, len(missing_indices), 8):
+                chunk_idxs = missing_indices[start : start + 8]
+                batch = [(texts[i].strip()[:350] or " ") for i in chunk_idxs]
+                inputs = tok(batch, return_tensors="pt", padding=True, truncation=True, max_length=128)
+                outputs = mod.generate(
+                    **inputs,
+                    forced_bos_token_id=bos_id,
+                    max_new_tokens=110,
+                    num_beams=1,
+                    do_sample=False,
+                )
+                decoded = tok.batch_decode(outputs, skip_special_tokens=True)
+                for idx, tr in zip(chunk_idxs, decoded):
+                    clean_tr = tr.strip()
+                    results[idx] = clean_tr
+                    _TRANSLATION_CACHE[(texts[idx].strip()[:350], target_lang)] = clean_tr
+
+    return results, f"local-nllb-int8:{nllb_code}"
 
 
 def _translate_single_text(text: str, target_lang: str) -> tuple[str, str]:
@@ -580,6 +607,26 @@ def _translate_single_text(text: str, target_lang: str) -> tuple[str, str]:
             pass
 
     return text, "offline-unavailable"
+
+
+_TRANSLATION_WARMING = False
+
+
+def warm_translation_async() -> None:
+    """Pre-load and int8-quantize the local NLLB-200 model in a background thread."""
+    global _TRANSLATION_WARMING
+    if _TRANSLATION_WARMING or "facebook/nllb-200-distilled-600M" in _LOCAL_MT_CACHE:
+        return
+    _TRANSLATION_WARMING = True
+
+    def _worker() -> None:
+        global _TRANSLATION_WARMING
+        try:
+            _get_nllb_model()
+        finally:
+            _TRANSLATION_WARMING = False
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 @router.post("/search/translate")

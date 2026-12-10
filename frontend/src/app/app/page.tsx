@@ -5,6 +5,11 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import LivePipelineMonitor from '@/components/LivePipelineMonitor';
 import ThemeSwitcher from '@/components/ThemeSwitcher';
+import PinBar, { type PinnedSearchRun } from '@/components/PinBar';
+import { GlossaryDrawer, Term, TooltipLayer } from '@/components/GlossaryTooltip';
+import EmptyCanvas from '@/components/EmptyCanvas';
+import ContextMenu, { type ContextMenuItem } from '@/components/ContextMenu';
+import PresentBar from '@/components/PresentBar';
 import type {
   AISummary,
   AgentStageEvent,
@@ -82,6 +87,15 @@ export default function HomePage() {
   const [responseLang, setResponseLang] = useState<string>('en');
   const [translating, setTranslating] = useState<boolean>(false);
   const [translatedTexts, setTranslatedTexts] = useState<Record<string, string>>({});
+  const [pinnedRun, setPinnedRun] = useState<PinnedSearchRun | null>(null);
+  const [glossaryOpen, setGlossaryOpen] = useState<boolean>(false);
+  const [glossaryKey, setGlossaryKey] = useState<string | null>(null);
+  const [presentMode, setPresentMode] = useState<boolean>(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    result: SearchResult;
+  } | null>(null);
   const [compareAllModes, setCompareAllModes] = useState<boolean>(false);
   const [compareLoading, setCompareLoading] = useState<boolean>(false);
   const [compareResults, setCompareResults] = useState<{
@@ -221,7 +235,7 @@ export default function HomePage() {
         }
       }
     }
-    const uniquePool = Array.from(new Set(pool)).slice(0, 25);
+    const uniquePool = Array.from(new Set(pool)).slice(0, 8);
     if (uniquePool.length === 0) return;
 
     setTranslating(true);
@@ -272,7 +286,7 @@ export default function HomePage() {
           retrieval_mode: mode,
           fusion_mode: fusionMode,
           page: '1',
-          page_size: '5',
+          page_size: String(k),
         });
         const resp = await fetch(`${API_BASE_URL}/api/v1/search?${qs.toString()}`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -351,7 +365,7 @@ export default function HomePage() {
         retrieval_mode: activeMode,
         fusion_mode: fusionMode,
         page: String(searchPage),
-        page_size: '5',
+        page_size: String(k),
       });
       const response = await fetch(`${API_BASE_URL}${endpoint}?${qs.toString()}`);
       if (!response.ok) {
@@ -584,9 +598,36 @@ export default function HomePage() {
     },
   ];
 
+  const openGlossary = (key: string) => {
+    setGlossaryKey(key);
+    setGlossaryOpen(true);
+  };
+
+  const currentRunSnapshot: PinnedSearchRun | null =
+    !compareAllModes && results.length > 0
+      ? {
+          label: lastQuery || query,
+          query: lastQuery || query,
+          mode: retrievalMode,
+          fusion: fusionMode,
+          latencyMs: searchTime,
+          resultCount: totalResults || results.length,
+          topScore: Number(results[0]?.score ?? 0),
+        }
+      : null;
+
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row text-[#18181B]">
+    <div className="min-h-screen flex flex-col text-[#18181B]">
+      <PresentBar
+        active={presentMode}
+        activeModule={activeModule}
+        query={lastQuery || query}
+        docCount={docStats.total_documents}
+        onExit={() => setPresentMode(false)}
+      />
+      <div className="flex-1 flex flex-col lg:flex-row">
       {/* Left Editorial Sidebar */}
+      {!presentMode && (
       <aside
         className="w-full lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--border-ink)]/25 backdrop-blur-sm flex flex-col justify-between p-4"
         style={{ backgroundColor: 'var(--bg-sidebar)' }}
@@ -667,10 +708,12 @@ export default function HomePage() {
           </div>
         </div>
       </aside>
+      )}
 
       {/* Main Workspace */}
-      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-10 max-w-5xl mx-auto w-full">
+      <main className={`flex-1 min-w-0 p-4 sm:p-6 lg:p-10 mx-auto w-full ${presentMode ? 'max-w-6xl' : 'max-w-5xl'}`}>
         {/* Editorial Header */}
+        {!presentMode && (
         <header className="mb-7 pb-4 border-b border-[var(--border-ink)]/25 flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="font-mono-tech text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ink-secondary)]">
@@ -688,8 +731,29 @@ export default function HomePage() {
               100% offline retrieval across your uploaded private documents — zero data leaves this machine
             </p>
           </div>
-          <ThemeSwitcher />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setGlossaryKey(null);
+                setGlossaryOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-xl border border-[var(--border-ink)]/25 bg-[var(--surface-paper)] text-xs font-mono-tech font-semibold text-[var(--ink-primary)] hover:bg-[var(--accent-soft)]/50 cursor-pointer"
+            >
+              Glossary
+            </button>
+            <button
+              type="button"
+              onClick={() => setPresentMode(true)}
+              className="px-3 py-1.5 rounded-xl border border-[var(--border-ink)]/25 bg-[var(--accent-soft)] text-xs font-mono-tech font-semibold text-[var(--ink-primary)] hover:opacity-90 cursor-pointer"
+              title="Hide sidebar for clean live demo presentation"
+            >
+              Present
+            </button>
+            <ThemeSwitcher />
+          </div>
         </header>
+        )}
 
         {/* MODULE: HYBRID SEARCH */}
         {activeModule === 'search' && (
@@ -965,7 +1029,7 @@ export default function HomePage() {
                             3-Mode Retrieval Comparison · Why Hybrid Search Matters
                           </div>
                           <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                            Keyword (BM25) catches exact terms &amp; acronyms, Semantic catches conceptual paraphrases, and Hybrid (Weighted RRF + Cross-Encoder) fuses both while filtering drift.
+                            Keyword (<Term id="bm25" onOpenGlossary={openGlossary}>BM25</Term>) catches exact terms &amp; acronyms, Semantic catches conceptual paraphrases, and Hybrid (<Term id="rrf" onOpenGlossary={openGlossary}>Weighted RRF</Term> + <Term id="cross-encoder" onOpenGlossary={openGlossary}>Cross-Encoder</Term> + <Term id="mmr" onOpenGlossary={openGlossary}>MMR</Term>) fuses both while filtering drift.
                           </p>
                         </div>
                         {compareLoading && (
@@ -1018,7 +1082,7 @@ export default function HomePage() {
                               </div>
                             ) : (
                               <div className="space-y-2.5">
-                                {col.data.results.slice(0, 4).map((item, idx) => {
+                                {col.data.results.slice(0, k).map((item, idx) => {
                                   const cardKey = `${col.key}-${item.doc_id}-${idx}`;
                                   const isExpanded = expandedCompareKey === cardKey;
                                   return (
@@ -1091,92 +1155,85 @@ export default function HomePage() {
                         ))}
                       </div>
                     )}
-                    {compareResults && !compareLoading && inspectedCompareItem && (
-                      <div
-                        className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-                        onClick={() => setInspectedCompareItem(null)}
-                      >
-                        <div
-                          className="editorial-card max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 bg-[var(--surface-paper)] space-y-4 shadow-xl"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-                            <div>
-                              <div className="font-mono-tech text-[10px] uppercase font-bold text-[var(--accent-secondary)]">
-                                {inspectedCompareItem.modeLabel} · Rank #{inspectedCompareItem.rank}
-                              </div>
-                              <h3 className="text-base font-bold text-[var(--ink-primary)] mt-0.5">
-                                {inspectedCompareItem.item.title}
-                              </h3>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setInspectedCompareItem(null)}
-                              className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs font-mono-tech text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
-                            >
-                              Close ✕
-                            </button>
-                          </div>
-
-                          <div className="flex flex-wrap gap-2 text-[11px] font-mono-tech">
-                            <span className="px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold">
-                              Score: {Number(inspectedCompareItem.item.score ?? 0).toFixed(4)}
-                            </span>
-                            {inspectedCompareItem.item.retrieval_method && (
-                              <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
-                                Method: {inspectedCompareItem.item.retrieval_method}
-                              </span>
-                            )}
-                            {inspectedCompareItem.item.components && (
-                              <>
-                                <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
-                                  BM25: {(inspectedCompareItem.item.components.bm25 ?? 0).toFixed(2)}
-                                </span>
-                                <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
-                                  Semantic: {(inspectedCompareItem.item.components.semantic ?? 0).toFixed(2)}
-                                </span>
-                                <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
-                                  Graph: {(inspectedCompareItem.item.components.graph ?? 0).toFixed(2)}
-                                </span>
-                              </>
-                            )}
-                          </div>
-
-                          {inspectedCompareItem.item.rank_explanation && (
-                            <div className="text-xs text-[var(--ink-muted)] italic">
-                              {inspectedCompareItem.item.rank_explanation}
-                            </div>
-                          )}
-
-                          <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2">
-                            <div className="font-mono-tech text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
-                              Full Matched Passage
-                            </div>
-                            <p className="text-sm text-[var(--ink-primary)] leading-relaxed whitespace-pre-line">
-                              {inspectedCompareItem.item.snippet}
-                            </p>
-                          </div>
-
-                          {inspectedCompareItem.item.expanded_context && (
-                            <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/25 space-y-2">
-                              <div className="font-mono-tech text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
-                                Adjacent Context
-                              </div>
-                              <p className="text-xs text-[var(--ink-secondary)] leading-relaxed whitespace-pre-line">
-                                {inspectedCompareItem.item.expanded_context}
-                              </p>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                    {compareResults && !compareLoading && null}
                   </div>
+                )}
+
+                {!compareAllModes && (
+                  <div className="mb-4">
+                    <PinBar
+                      pinned={pinnedRun}
+                      current={currentRunSnapshot}
+                      onPinCurrent={() => {
+                        if (currentRunSnapshot) setPinnedRun(currentRunSnapshot);
+                      }}
+                      onClearPin={() => setPinnedRun(null)}
+                    />
+                  </div>
+                )}
+
+                {!compareAllModes && !loading && results.length === 0 && (
+                  <EmptyCanvas
+                    eyebrow={docStats.total_documents === 0 ? 'Corpus Empty' : 'Ready to Search'}
+                    title={
+                      docStats.total_documents === 0
+                        ? 'Upload or import documents to start searching'
+                        : lastQuery
+                          ? `No matches found for "${lastQuery}"`
+                          : 'Ask a question or compare all 3 retrieval modes'
+                    }
+                    description={
+                      docStats.total_documents === 0
+                        ? 'Your local Knowledge Hub is ready. Upload PDFs/DOCX/MD files or import research papers from arXiv to build your SQLite FTS5 + FAISS indexes.'
+                        : 'Try switching to Compare All 3 to see Keyword (BM25), Semantic, and Hybrid results side-by-side, or run a sample query across your indexed corpus.'
+                    }
+                    actions={
+                      docStats.total_documents === 0
+                        ? [
+                            {
+                              label: 'Open Knowledge Hub',
+                              primary: true,
+                              onClick: () => setActiveModule('knowledge'),
+                            },
+                          ]
+                        : [
+                            {
+                              label: 'Search: Reciprocal Rank Fusion',
+                              primary: true,
+                              onClick: () => void executeSearch('reciprocal rank fusion BM25'),
+                            },
+                            {
+                              label: 'Compare All 3 Modes',
+                              onClick: () => {
+                                setCompareAllModes(true);
+                                void executeComparison(query.trim() || 'hybrid search BM25 dense retrieval');
+                              },
+                            },
+                            ...(filterCategory !== 'all' || filterFileType !== 'all'
+                              ? [
+                                  {
+                                    label: 'Reset Active Filters',
+                                    onClick: () => {
+                                      setFilterCategory('all');
+                                      setFilterFileType('all');
+                                      if (query.trim()) void executeSearch(query);
+                                    },
+                                  },
+                                ]
+                              : []),
+                          ]
+                    }
+                  />
                 )}
 
                 {!compareAllModes && !loading &&
                   results.map((r, i) => (
                     <article
                       key={`${r.doc_id}-${i}`}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextMenu({ x: e.clientX, y: e.clientY, result: r });
+                      }}
                       className={`editorial-card p-5 transition-all ${
                         highlightedIdx === i ? 'ring-2 ring-[var(--accent-secondary)]' : ''
                       }`}
@@ -2074,6 +2131,161 @@ export default function HomePage() {
           </div>
         )}
       </main>
+      </div>
+
+      {inspectedCompareItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setInspectedCompareItem(null)}
+        >
+          <div
+            className="editorial-card max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 bg-[var(--surface-paper)] space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+              <div>
+                <div className="font-mono-tech text-[10px] uppercase font-bold text-[var(--accent-secondary)]">
+                  {inspectedCompareItem.modeLabel} · Rank #{inspectedCompareItem.rank}
+                </div>
+                <h3 className="text-base font-bold text-[var(--ink-primary)] mt-0.5">
+                  {inspectedCompareItem.item.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedCompareItem(null)}
+                className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs font-mono-tech text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                Close ✕
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2 text-[11px] font-mono-tech">
+              <span className="px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--ink-primary)] font-semibold">
+                Score: {Number(inspectedCompareItem.item.score ?? 0).toFixed(4)}
+              </span>
+              {inspectedCompareItem.item.retrieval_method && (
+                <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
+                  Method: {inspectedCompareItem.item.retrieval_method}
+                </span>
+              )}
+              {inspectedCompareItem.item.components && (
+                <>
+                  <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
+                    BM25: {(inspectedCompareItem.item.components.bm25 ?? 0).toFixed(2)}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
+                    Semantic: {(inspectedCompareItem.item.components.semantic ?? 0).toFixed(2)}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-[var(--surface-muted)]/50 text-[var(--ink-secondary)]">
+                    Graph: {(inspectedCompareItem.item.components.graph ?? 0).toFixed(2)}
+                  </span>
+                </>
+              )}
+            </div>
+
+            {inspectedCompareItem.item.rank_explanation && (
+              <div className="text-xs text-[var(--ink-muted)] italic">
+                {inspectedCompareItem.item.rank_explanation}
+              </div>
+            )}
+
+            <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-white space-y-2">
+              <div className="font-mono-tech text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
+                Full Matched Passage
+              </div>
+              <p className="text-sm text-[var(--ink-primary)] leading-relaxed whitespace-pre-line">
+                {inspectedCompareItem.item.snippet}
+              </p>
+            </div>
+
+            {inspectedCompareItem.item.expanded_context && (
+              <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)]/25 space-y-2">
+                <div className="font-mono-tech text-[10px] uppercase font-semibold text-[var(--ink-muted)]">
+                  Adjacent Context
+                </div>
+                <p className="text-xs text-[var(--ink-secondary)] leading-relaxed whitespace-pre-line">
+                  {inspectedCompareItem.item.expanded_context}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <TooltipLayer onOpenGlossary={openGlossary} />
+      <GlossaryDrawer
+        open={glossaryOpen}
+        activeKey={glossaryKey}
+        onClose={() => setGlossaryOpen(false)}
+      />
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          items={
+            [
+              {
+                id: 'full-view',
+                label: 'Open Full Passage',
+                hint: 'Modal',
+                onSelect: () => {
+                  setInspectedCompareItem({
+                    modeLabel: contextMenu.result.retrieval_method || 'Hybrid',
+                    rank: contextMenu.result.initial_rank ?? 1,
+                    item: contextMenu.result,
+                  });
+                },
+              },
+              {
+                id: 'agentic',
+                label: 'Send to Agentic Research',
+                hint: 'SSE',
+                onSelect: () => {
+                  setPresentMode(false);
+                  runAgenticResearch(
+                    lastQuery || contextMenu.result.snippet?.slice(0, 120) || 'Summarize this passage'
+                  );
+                },
+              },
+              {
+                id: 'related',
+                label: 'Search Similar Passages',
+                onSelect: () =>
+                  void executeSearch(
+                    contextMenu.result.matched_terms?.join(' ') ||
+                      contextMenu.result.source_name ||
+                      contextMenu.result.title ||
+                      ''
+                  ),
+              },
+              {
+                id: 'copy-text',
+                label: 'Copy Passage Text',
+                onSelect: () => {
+                  if (contextMenu.result.snippet) {
+                    void navigator.clipboard.writeText(contextMenu.result.snippet);
+                  }
+                },
+              },
+              ...(contextMenu.result.bibtex
+                ? [
+                    {
+                      id: 'copy-bib',
+                      label: 'Copy BibTeX Citation',
+                      onSelect: () => {
+                        if (contextMenu.result.bibtex) {
+                          void navigator.clipboard.writeText(contextMenu.result.bibtex);
+                        }
+                      },
+                    },
+                  ]
+                : []),
+            ] satisfies ContextMenuItem[]
+          }
+        />
+      )}
     </div>
   );
 }

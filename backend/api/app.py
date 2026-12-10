@@ -21,10 +21,12 @@ from api.routes.threads import router as threads_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Purely private, offline Knowledge Hub mode: pre-warm FAISS in background
+    # Purely private, offline Knowledge Hub mode: pre-warm FAISS & NLLB translator in background
     from api.routes.documents import get_hub
+    from api.routes.search import warm_translation_async
     app.state.engine = None
     get_hub().warm_faiss_async()
+    warm_translation_async()
     yield
     print("Shutting down Docudex Private Offline API")
 

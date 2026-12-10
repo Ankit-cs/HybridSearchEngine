@@ -208,12 +208,18 @@ class KnowledgeHubStore:
                 self._df[t] += 1
                 self._inverted_index.setdefault(t, []).append(idx)
         self._avgdl = sum(len(d) for d in self._tokenized_docs) / max(1, len(self._tokenized_docs))
-        # Fit zero-GPU 48D Randomized LSA dense fallback
-        if self.chunks:
+        # Only fit 48D Randomized LSA eagerly if persistent FAISS index is not yet on disk
+        if self.chunks and self.vector_index.index is None:
             self.lsa_backend.fit([c["text"] for c in self.chunks])
-        # Refresh PageRank document priors
+        # Refresh PageRank document priors using pre-tokenized docs
         if self.documents and self.chunks:
-            graph = build_pagerank_concept_graph(self.documents, self.chunks, _tokenize, STOPWORDS)
+            tok_by_text = {c["text"]: self._tokenized_docs[i] for i, c in enumerate(self.chunks)}
+            graph = build_pagerank_concept_graph(
+                self.documents,
+                self.chunks,
+                lambda txt: tok_by_text.get(txt) or _tokenize(txt),
+                STOPWORDS,
+            )
             self._pagerank_by_doc = {
                 n["id"]: float(n.get("pagerank", 0.0))
                 for n in graph["nodes"]
@@ -562,6 +568,8 @@ class KnowledgeHubStore:
                 if idx_scores:
                     return idx_scores, self.vector_index.index_type
 
+        if self.lsa_backend.doc_vecs is None and self.chunks:
+            self.lsa_backend.fit([c["text"] for c in self.chunks])
         lsa_scores = self.lsa_backend.search(sem_query, top_k=min(n_chunks, 60))
         return lsa_scores, "randomized_lsa_48d"
 
