@@ -110,17 +110,25 @@ DEFAULT_EVAL_METRICS = {
 
 
 @router.get("")
-def get_evaluation_summary():
-    hub = get_hub()
+def get_evaluation_summary(kb_id: str = "default"):
+    hub = get_hub(kb_id)
     return {
         "corpus_stats": hub.get_stats(),
+        "telemetry": hub.telemetry.get_summary(),
         "metrics": DEFAULT_EVAL_METRICS,
     }
 
 
 @router.post("/run")
-def run_live_evaluation():
-    hub = get_hub()
+def run_live_evaluation(kb_id: str = "default"):
+    from src.evaluation.benchmark_suite import (
+        ndcg_at_k,
+        precision_at_k,
+        recall_at_k,
+        reciprocal_rank,
+    )
+
+    hub = get_hub(kb_id)
     stats = hub.get_stats()
     # Check if a local BEIR dataset (e.g. SciFact) is present
     for ds_name in ("scifact", "nfcorpus", "fiqa"):
@@ -165,30 +173,66 @@ def run_live_evaluation():
             "metrics": DEFAULT_EVAL_METRICS,
         }
 
-    probe_queries = [
-        doc["filename"].rsplit(".", 1)[0].replace("_", " ").replace("-", " ")
-        for doc in hub.list_documents()[:4]
-    ]
+    # Build live ground-truth queries from current corpus documents
+    probe_pairs: list[tuple[str, str]] = []
+    for doc in hub.list_documents()[:6]:
+        kws = doc.get("keywords") or []
+        if len(kws) >= 2:
+            q_text = " ".join(kws[:4])
+        else:
+            q_text = doc["filename"].rsplit(".", 1)[0].replace("_", " ").replace("-", " ")
+        if q_text.strip():
+            probe_pairs.append((q_text.strip(), doc["doc_id"]))
 
-    latencies = []
-    hits = 0
-    for q in probe_queries:
-        t0 = time.perf_counter()
-        res = hub.search(q, top_k=5)
-        latencies.append((time.perf_counter() - t0) * 1000.0)
-        if res:
-            hits += 1
+    def _eval_mode(label: str, retrieval_mode: str, fusion_mode: str, enable_rerank: bool):
+        lats, p10s, r10s, mrrs, ndcgs = [], [], [], [], []
+        for q_text, gold_doc_id in probe_pairs:
+            t0 = time.perf_counter()
+            res = hub.search(
+                q_text,
+                top_k=10,
+                retrieval_mode=retrieval_mode,
+                fusion_mode=fusion_mode,
+                enable_rerank=enable_rerank,
+            )
+            lats.append((time.perf_counter() - t0) * 1000.0)
+            ranked_docs = [str(r.get("parent_doc_id") or r.get("doc_id")) for r in res]
+            rel_set = {gold_doc_id}
+            qrels = {gold_doc_id: 1.0}
+            p10s.append(precision_at_k(ranked_docs, rel_set, 10))
+            r10s.append(recall_at_k(ranked_docs, rel_set, 10))
+            mrrs.append(reciprocal_rank(ranked_docs, rel_set, 10))
+            ndcgs.append(ndcg_at_k(ranked_docs, qrels, 10))
+        n = max(1, len(probe_pairs))
+        return {
+            "label": label,
+            "precision_at_10": round(sum(p10s) / n, 3),
+            "recall_at_10": round(sum(r10s) / n, 3),
+            "mrr_at_10": round(sum(mrrs) / n, 3),
+            "ndcg_at_10": round(sum(ndcgs) / n, 3),
+            "avg_latency_ms": round(sum(lats) / n, 2),
+        }
 
-    avg_ms = round(sum(latencies) / max(1, len(latencies)), 2)
-    recall = round(hits / max(1, len(probe_queries)), 3)
+    live_retrieval = {
+        "bm25_only": _eval_mode("BM25-Only (Live)", "bm25", "rrf", False),
+        "vector_only": _eval_mode("Vector-Only (Live)", "semantic", "rrf", False),
+        "rrf_hybrid": _eval_mode("RRF Hybrid (Live)", "hybrid", "rrf", False),
+        "hybrid_cross_encoder": _eval_mode("Hybrid + Cross-Encoder (Live)", "hybrid", "rrf", True),
+    }
+
+    live_metrics = {
+        **DEFAULT_EVAL_METRICS,
+        "retrieval": live_retrieval,
+    }
 
     return {
         "ran_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "queries_tested": len(probe_queries),
-        "hit_rate": recall,
-        "avg_latency_ms": avg_ms,
+        "queries_tested": len(probe_pairs),
+        "hit_rate": live_metrics["retrieval"]["hybrid_cross_encoder"]["recall_at_10"],
+        "avg_latency_ms": live_metrics["retrieval"]["hybrid_cross_encoder"]["avg_latency_ms"],
         "corpus_stats": stats,
-        "metrics": DEFAULT_EVAL_METRICS,
+        "telemetry": hub.telemetry.get_summary(),
+        "metrics": live_metrics,
     }
 
 
